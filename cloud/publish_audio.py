@@ -25,8 +25,10 @@ def key_file():
     return json.loads(ACCESS.read_text(encoding="utf-8"))
 
 
-def request(url, data=None, method=None, headers=None, timeout=180):
+def request(url, data=None, method=None, headers=None, timeout=600):
     for attempt in range(5):
+        if hasattr(data, "seek"):
+            data.seek(0)
         try:
             return urlopen(Request(url, data=data, method=method, headers=headers or {}), timeout=timeout)
         except HTTPError as error:
@@ -128,11 +130,14 @@ def publish(endpoint, workers=12, already_uploaded=None):
             destination = json.load(response)["url"]
         if urlsplit(destination).netloc != parsed.netloc:
             raise RuntimeError("Destinazione di archiviazione inattesa.")
-        content = file.read_bytes() if isinstance(file, Path) else file
-        mime = "audio/mpeg" if path.endswith(".mp3") else "application/json"
-        with request(destination, content, "PUT", {"Content-Type": mime}) as response:
-            if response.status >= 300:
-                raise RuntimeError("Caricamento non riuscito.")
+        if isinstance(file, Path):
+            with file.open("rb") as stream:
+                upload_headers = {"Content-Type": "audio/mpeg", "Content-Length": str(file.stat().st_size)}
+                with request(destination, stream, "PUT", upload_headers):
+                    pass
+        else:
+            with request(destination, file, "PUT", {"Content-Type": "application/json"}):
+                pass
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         jobs = [pool.submit(send, path, file) for path, file in remaining.items()]
