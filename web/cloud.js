@@ -86,6 +86,17 @@
   window.AudioStudioCloud = {
     scope: base.pathname,
     mediaUrl: (doc, revision, track) => streamPath(doc, revision, track),
+    playback(version, track) {
+      const url = snapshot?.urls[version.cloud_path];
+      if (!url) return null;
+      if (!track) return { url };
+      const audioOffset = version.tracks[0]?.offset || 0;
+      const secondsPerByte = version.duration / (version.bytes - audioOffset);
+      return {
+        url,
+        clip: { start: (track.offset - audioOffset) * secondsPerByte, duration: track.bytes * secondsPerByte },
+      };
+    },
     api(path) {
       if (path === "/api/documents") return catalog();
       if (path === "/api/health") return Promise.resolve({ ready: true, voices: {}, gemini: false });

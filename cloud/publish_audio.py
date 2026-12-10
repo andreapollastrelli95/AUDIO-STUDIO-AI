@@ -107,12 +107,19 @@ def inventory():
     return {"documents": documents}, files
 
 
-def publish(endpoint):
+def publish(endpoint, workers=12, already_uploaded=None):
     parsed = urlsplit(endpoint)
     if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".supabase.co"):
         raise ValueError("Endpoint Supabase non valido.")
     catalog, files = inventory()
     print(f"{len(catalog['documents'])} documenti, {len(files)} MP3, {sum(f.stat().st_size for f in files.values()):,} byte.", flush=True)
+    remaining = {
+        path: file for path, file in files.items()
+        if not already_uploaded or already_uploaded.get(path) != file.stat().st_size
+    }
+    done = len(files) - len(remaining)
+    if done:
+        print(f"MP3 già verificati nell’archivio: {done}/{len(files)}", flush=True)
     header = {"X-Studio-Key": key_file()["write"], "Content-Type": "application/json"}
 
     def send(path, file):
@@ -127,12 +134,12 @@ def publish(endpoint):
             if response.status >= 300:
                 raise RuntimeError("Caricamento non riuscito.")
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        jobs = [pool.submit(send, path, file) for path, file in files.items()]
-        for count, future in enumerate(as_completed(jobs), start=1):
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = [pool.submit(send, path, file) for path, file in remaining.items()]
+        for count, future in enumerate(as_completed(jobs), start=done + 1):
             future.result()
-            if count % 10 == 0 or count == len(jobs):
-                print(f"MP3 caricati: {count}/{len(jobs)}", flush=True)
+            if count % 5 == 0 or count == len(files):
+                print(f"MP3 caricati: {count}/{len(files)}", flush=True)
     send("catalog.json", json.dumps(catalog, ensure_ascii=False).encode())
     print("Catalogo cloud pubblicato nell’archivio privato.", flush=True)
 
@@ -143,7 +150,9 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--check"]:
         catalog, files = inventory()
         print(f"{len(catalog['documents'])} documenti, {len(files)} MP3. Intervalli dei capitoli verificati.")
-    elif len(sys.argv) == 2:
-        publish(sys.argv[1].rstrip("/"))
+    elif len(sys.argv) in (2, 4):
+        uploaded = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8-sig")) if len(sys.argv) == 4 else None
+        workers = max(1, min(20, int(sys.argv[3]))) if len(sys.argv) == 4 else 12
+        publish(sys.argv[1].rstrip("/"), workers, uploaded)
     else:
         raise SystemExit("Uso: publish_audio.py <endpoint> | --check | --hashes")

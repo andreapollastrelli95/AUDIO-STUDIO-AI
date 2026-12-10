@@ -350,15 +350,28 @@ function bestPosition(doc, mode) {
   return local && (!previous || local.saved >= previous.saved) ? local : previous;
 }
 
+function playbackDuration() {
+  return playing?.clip?.duration ?? (Number.isFinite(audio.duration) ? audio.duration : 0);
+}
+
+function playbackPosition() {
+  return Math.max(0, Math.min(playbackDuration(), audio.currentTime - (playing?.clip?.start || 0)));
+}
+
+function seekTo(seconds) {
+  audio.currentTime = (playing?.clip?.start || 0) + Math.max(0, Math.min(playbackDuration(), seconds));
+}
+
 function savePosition(send = false) {
   if (!playing || !Number.isFinite(audio.duration)) return;
-  const saved = { track: playing.id, time: audio.currentTime, saved: Date.now() / 1000 };
+  const saved = { track: playing.id, time: playbackPosition(), saved: Date.now() / 1000 };
   store("position-" + playing.doc.id + "-" + playing.mode, saved);
   if (send && online && !cloud) api("/api/documents/" + playing.doc.id + "/edit", { mode: playing.mode, position: saved }).catch(() => {});
 }
 
 async function play(doc, mode, id, seconds = 0) {
-  const track = versionFor(doc, mode).tracks.find((item) => item.id === id);
+  const version = versionFor(doc, mode);
+  const track = version.tracks.find((item) => item.id === id);
   if (id !== 0 && !track) return;
   const path = mediaUrl(doc, mode, id);
   savePosition(true);
@@ -370,15 +383,17 @@ async function play(doc, mode, id, seconds = 0) {
     ? await (await caches.open(offlineCache)).match(path) : null;
   if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
   if (offlineCopy) blobUrl = URL.createObjectURL(await offlineCopy.blob());
+  const remote = blobUrl ? null : cloud?.playback(version, track);
   const title = track?.title || versionLabels[mode];
-  playing = { doc, mode, id };
+  playing = { doc, mode, id, clip: remote?.clip };
   get("player").hidden = false;
   get("track-title").textContent = title;
   get("document-title").textContent = doc.title;
   get("download").href = blobUrl || path + "?download=1";
   get("download").download = (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
-  audio.src = blobUrl || path;
-  if (seconds > 0) audio.currentTime = seconds;
+  audio.src = blobUrl || remote?.url || path;
+  const start = playing.clip?.start || 0;
+  if (start > 0 || seconds > 0) audio.currentTime = start + Math.min(seconds, playing.clip?.duration ?? seconds);
   audio.playbackRate = Number(get("rate").value);
   if ("mediaSession" in navigator && "MediaMetadata" in window) {
     navigator.mediaSession.metadata = new MediaMetadata({
@@ -392,18 +407,20 @@ async function play(doc, mode, id, seconds = 0) {
 function adjacent(direction) {
   if (!playing) return;
   const target = versionFor(playing.doc, playing.mode).tracks.find((track) => track.id === playing.id + direction);
-  if (target) play(playing.doc, playing.mode, target.id).catch((error) => report(error.message, true));
+  if (!target) return false;
+  play(playing.doc, playing.mode, target.id).catch((error) => report(error.message, true));
+  return true;
 }
 
 function seekBy(seconds) {
-  if (Number.isFinite(audio.duration)) audio.currentTime = Math.max(0, Math.min(audio.duration, audio.currentTime + seconds));
+  if (Number.isFinite(audio.duration)) seekTo(playbackPosition() + seconds);
 }
 
 function renderTime() {
-  const position = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const position = playbackPosition();
   get("elapsed").textContent = duration(position);
-  get("duration").textContent = duration(audio.duration);
-  get("seek").max = Number.isFinite(audio.duration) ? audio.duration : 0;
+  get("duration").textContent = duration(playbackDuration());
+  get("seek").max = playbackDuration();
   get("seek").value = position;
 }
 
@@ -507,14 +524,17 @@ get("edit-form").addEventListener("submit", async (event) => {
   }
 });
 get("toggle").addEventListener("click", () => {
-  if (audio.paused) audio.play().catch((error) => report(error.message, true));
+  if (audio.paused) {
+    if (playing?.clip && playbackPosition() >= playbackDuration()) seekTo(0);
+    audio.play().catch((error) => report(error.message, true));
+  }
   else audio.pause();
 });
 get("previous").addEventListener("click", () => adjacent(-1));
 get("next").addEventListener("click", () => adjacent(1));
 get("rewind").addEventListener("click", () => seekBy(-15));
 get("forward").addEventListener("click", () => seekBy(15));
-get("seek").addEventListener("input", (event) => { audio.currentTime = Number(event.target.value); });
+get("seek").addEventListener("input", (event) => seekTo(Number(event.target.value)));
 const savedRate = readStored("rate", "1");
 get("rate").value = Array.from(get("rate").options).some((option) => option.value === savedRate) ? savedRate : "1";
 audio.preservesPitch = true;
@@ -527,6 +547,10 @@ audio.addEventListener("play", updatePlayButton);
 audio.addEventListener("pause", () => { updatePlayButton(); savePosition(true); });
 audio.addEventListener("timeupdate", () => {
   renderTime();
+  if (playing?.clip && !audio.paused && playbackPosition() >= playbackDuration()) {
+    if (!adjacent(1)) audio.pause();
+    return;
+  }
   if (Date.now() - lastSaved > 2500) {
     lastSaved = Date.now();
     savePosition();
@@ -544,7 +568,7 @@ if ("mediaSession" in navigator) {
     play: () => audio.play().catch(() => {}), pause: () => audio.pause(),
     seekforward: () => seekBy(15), seekbackward: () => seekBy(-15),
     previoustrack: () => adjacent(-1), nexttrack: () => adjacent(1),
-    seekto: ({ seekTime }) => { audio.currentTime = seekTime; },
+    seekto: ({ seekTime }) => seekTo(seekTime),
   };
   for (const [action, handler] of Object.entries(handlers)) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* Browser-specific */ }
