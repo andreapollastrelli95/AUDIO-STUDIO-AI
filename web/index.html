@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf8f4">
+  <meta name="referrer" content="no-referrer">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Audio Studio AI">
+  <title>Audio Studio AI</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="/">
+        <img src="/icon.svg" width="40" height="40" alt="">
+        <span>AUDIO STUDIO AI</span>
+      </a>
+      <span id="connection" class="connection">Biblioteca locale</span>
+    </div>
+  </header>
+  <main class="shell">
+    <section id="upload-zone" class="hero" aria-labelledby="hero-title">
+      <div>
+        <h1 id="hero-title">Lo studio da ascoltare</h1>
+        <p>Trasforma guide, presentazioni e mappe in tracce MP3.</p>
+        <div class="hero-actions">
+          <button id="upload" class="button primary">Carica documenti</button>
+          <button id="import" class="button inverted">Importa dalle cartelle sul PC</button>
+        </div>
+        <input id="files" type="file" accept=".docx,.pdf,.pptx,.txt,.png,.jpg,.jpeg,.webp,.zip" multiple hidden>
+      </div>
+      <img class="hero-mark" src="/icon.svg" width="200" height="200" alt="">
+    </section>
+    <section id="cloud-access" class="hero" aria-labelledby="cloud-title" hidden>
+      <div>
+        <h1 id="cloud-title">Biblioteca privata</h1>
+        <p>Apri il link personale per accedere ai tuoi MP3 su iPhone.</p>
+        <form id="cloud-form" class="hero-actions">
+          <label class="sr-only" for="cloud-code">Codice personale</label>
+          <input id="cloud-code" name="code" type="password" placeholder="Codice personale" autocomplete="off" required>
+          <button class="button primary">Apri biblioteca</button>
+        </form>
+        <p id="cloud-feedback" aria-live="polite"></p>
+      </div>
+      <img class="hero-mark" src="/icon.svg" width="128" height="128" alt="">
+    </section>
+    <p id="feedback" aria-live="polite" hidden></p>
+    <section id="library" aria-labelledby="library-title">
+      <div class="library-head">
+        <div>
+          <h2 id="library-title">La mia biblioteca</h2>
+          <p id="counts" class="muted">Caricamento…</p>
+        </div>
+        <label class="sr-only" for="search">Cerca per titolo, materia o traccia</label>
+        <input id="search" type="search" placeholder="Cerca nella biblioteca">
+      </div>
+      <div id="filters" class="filters" aria-label="Filtra per formato"></div>
+      <div id="documents" class="documents"></div>
+    </section>
+  </main>
+  <section id="player" aria-label="Lettore audio" hidden>
+    <div class="shell player-inner">
+      <div class="now-playing">
+        <img src="/icon.svg" width="42" height="42" alt="">
+        <div><strong id="track-title"></strong><small id="document-title"></small></div>
+      </div>
+      <div class="player-transport">
+        <div class="controls">
+          <button id="previous" title="Traccia precedente" aria-label="Traccia precedente">⏮</button>
+          <button id="rewind" title="Torna indietro di 15 secondi" aria-label="Torna indietro di 15 secondi">−15</button>
+          <button id="toggle" class="primary" aria-label="Riproduci">▶</button>
+          <button id="forward" title="Avanza di 15 secondi" aria-label="Avanza di 15 secondi">+15</button>
+          <button id="next" title="Traccia successiva" aria-label="Traccia successiva">⏭</button>
+        </div>
+        <div class="timeline">
+          <span id="elapsed">0:00</span>
+          <label class="sr-only" for="seek">Posizione nell’audio</label>
+          <input id="seek" type="range" min="0" max="0" value="0" step="0.1">
+          <span id="duration">0:00</span>
+        </div>
+      </div>
+      <div class="player-options">
+        <label class="sr-only" for="rate">Velocità</label>
+        <select id="rate">
+          <option value="1" selected>1×</option>
+          <option value="1.25">1,25×</option><option value="1.5">1,5×</option>
+          <option value="1.75">1,75×</option><option value="2">2×</option>
+          <option value="2.25">2,25×</option><option value="2.5">2,5×</option><option value="3">3×</option>
+        </select>
+        <a id="download" class="button" download>Scarica</a>
+      </div>
+      <audio id="audio" preload="metadata"></audio>
+    </div>
+  </section>
+  <dialog id="settings">
+    <form id="convert-form">
+      <h2>Converti in MP3</h2>
+      <p class="muted" id="convert-title"></p>
+      <label for="mode">Elaborazione</label>
+      <select id="mode">
+        <option value="full">Lettura integrale</option>
+        <option value="summary">Sintesi</option>
+      </select>
+      <label class="checkbox" id="ai-option"><input type="checkbox" id="use-ai"> Usa Gemini per questa sintesi e consenti l’invio del materiale</label>
+      <p class="muted" id="voice-error" hidden>La voce maschile italiana non è disponibile.</p>
+      <div class="dialog-actions">
+        <button id="cancel" type="button" class="button">Annulla</button>
+        <button id="convert-start" class="button primary">Genera MP3</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="editor">
+    <form id="edit-form">
+      <h2 id="edit-heading">Modifica documento</h2>
+      <label for="edit-title">Titolo</label>
+      <input id="edit-title" maxlength="180" required>
+      <div id="subject-field"><label for="edit-subject">Materia</label><input id="edit-subject" maxlength="180"></div>
+      <div class="dialog-actions">
+        <button id="edit-cancel" type="button" class="button">Annulla</button>
+        <button class="button primary">Salva</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

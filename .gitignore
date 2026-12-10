@@ -1,0 +1,16 @@
+.env
+.runtime/
+.studio/
+__pycache__/
+*.pyc
+/[0-9][0-9] */
+/CARTELLE CONCORSI GUIDE/
+/MAPPE MENTALI PDF/
+/POWER POINT/
+/RIPASSO GENERALE/
+*.zip
+*.mp3
+*.wav
+*.docx
+*.pptx
+*.pdf

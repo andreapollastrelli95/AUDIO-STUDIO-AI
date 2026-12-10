@@ -1,0 +1,9 @@
+# Architettura
+
+- **Biblioteca e API.** Il servizio Python ascolta su loopback. Valida Host e provenienza delle richieste. Espone una lista di risorse statiche, API locali per la biblioteca e file MP3 con supporto alle richieste Range.
+- **Importazione.** L’app accetta DOCX, PDF, PPTX, TXT, PNG, JPEG, WebP e ZIP. Lo ZIP viene letto senza estrarlo nel filesystem. Le copie si identificano con SHA-256 e vengono archiviate con metadati in .studio.
+- **Conversione.** Una coda locale prepara la versione integrale e la sintesi per ogni documento, riusando l’estrazione del testo. Le mappe OCR vengono lette per tema e rami e le presentazioni seguono l’ordine delle slide. La voce maschile è Cosimo su Windows quando disponibile, con Riccardo di Piper come riserva. FFmpeg unisce le tracce nello stesso ordine. In caso di interruzione, vengono riusati i capitoli completati.
+- **Sintesi.** Gemini riceve testo estratto e, per mappe o scansioni, immagini della singola pagina quando l’utente abilita questa modalità. Le chiavi rimangono nel processo Python.
+- **Lettore.** Un solo elemento HTML audio gestisce riproduzione, velocità e seeking. La PWA usa Media Session quando disponibile. Cache API conserva le copie offline e localStorage conserva il punto di ascolto.
+- **Lettore iPhone.** GitHub Pages ospita il lettore statico. Il link personale consegna al browser un codice di accesso nel frammento dell’URL. Una funzione cloud valida il codice e firma gli URL temporanei per i file MP3 nel bucket privato.
+- **Trasferimento cloud.** Il catalogo riporta gli intervalli di byte dei capitoli nei file completi. Il servizio worker gestisce le richieste Range con gli intervalli verificati. Ogni versione MP3 occupa spazio una sola volta nell’archivio. I documenti sorgente e le chiavi rimangono sul PC.
