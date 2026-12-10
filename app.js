@@ -95,7 +95,7 @@ function downloadLink(doc, mode, track, title) {
 }
 
 async function api(path, body, raw = false, name = "") {
-  if (cloud) return cloud.api(path);
+  if (cloud) return cloud.api(path, body);
   const headers = { "X-Audio-Studio": "1" };
   if (raw) headers["X-Filename"] = encodeURIComponent(name);
   if (!raw && body !== undefined) headers["Content-Type"] = "application/json";
@@ -191,7 +191,7 @@ async function remove(doc) {
 }
 
 function isPending(version) {
-  return ["queued", "extracting", "preparing", "rendering"].includes(version.status);
+  return Boolean(version.job) || ["queued", "extracting", "preparing", "rendering"].includes(version.status);
 }
 
 function versionDetails(doc, mode) {
@@ -216,15 +216,12 @@ function versionDetails(doc, mode) {
       await refresh();
     }));
   }
-  if (online && !cloud && !pending && version.revision) {
-    actions.append(button("Rigenera " + label.toLocaleLowerCase("it"), () => showConvert(doc, mode)));
-  }
   if (actions.hasChildNodes()) section.append(actions);
   if (pending) {
     const bar = node("progress");
     bar.max = 100;
     bar.value = version.progress;
-    bar.setAttribute("aria-label", label + " · " + stage[version.status]);
+    bar.setAttribute("aria-label", label + " · " + (version.revision ? "Rigenerazione" : stage[version.status]));
     section.append(bar);
   }
   if (version.error) section.append(node("p", version.error, "error"));
@@ -284,6 +281,9 @@ function makeCard(doc) {
     const actions = node("div", "", "card-actions");
     const pending = Object.keys(versionLabels).some((mode) => isPending(versionFor(doc, mode)));
     actions.append(button("Modifica", () => showEditor(doc)));
+    if (Object.keys(versionLabels).some((mode) => versionFor(doc, mode).revision)) {
+      actions.append(button("Rigenera audio con la nuova voce", () => regenerate({ id: doc.id }), false, pending));
+    }
     actions.append(button("Elimina", () => remove(doc), false, pending));
     body.append(actions);
   }
@@ -292,6 +292,219 @@ function makeCard(doc) {
   card.append(details);
   return card;
 }
+
+async function regenerate(target) {
+  const settings = await api("/api/voices");
+  const label = settings.voices[settings.voice];
+  if (!label) throw new Error("Seleziona una voce disponibile in Impostazioni voce.");
+  const action = target.all ? "Rigenerare tutta la biblioteca" : "Rigenerare l’integrale e la sintesi di questo documento";
+  if (!window.confirm(action + " con " + label + "?")) return;
+  const result = await api("/api/regenerate", target);
+  report(result.queued ? result.queued + " versioni aggiunte alla coda." : "Gli audio disponibili usano già la voce scelta o sono in coda.");
+  await refresh();
+  return result;
+}
+
+let voicePreferences = null;
+const voiceDialog = get("voice-settings");
+const voiceFeedback = get("voice-feedback");
+const previews = get("voice-previews");
+
+function showVoiceChoice(settings) {
+  const picker = get("preferred-voice");
+  picker.replaceChildren();
+  for (const [id, label] of Object.entries(settings.voices)) {
+    const option = node("option", label);
+    option.value = id;
+    picker.append(option);
+  }
+  picker.value = settings.voice;
+  get("voice-note").textContent = cloud
+    ? "La voce preferita viene salvata per la biblioteca online. La generazione degli MP3 si avvia dall’app sul PC."
+    : "Microsoft e Gemini elaborano il testo online. Nicola genera l’audio sul PC.";
+  get("pause-queue").hidden = Boolean(cloud);
+  get("pause-queue").textContent = settings.paused ? "Riprendi coda" : "Pausa coda";
+  get("regenerate-library").hidden = Boolean(cloud);
+  get("voice-form").hidden = !picker.options.length;
+  previews.replaceChildren();
+  for (const sample of settings.samples) {
+    if (!sample.url) continue;
+    const item = node("section", "", "voice-preview");
+    const label = node("strong", sample.label + " · " + duration(sample.seconds));
+    const preview = node("audio");
+    preview.controls = true;
+    preview.preload = "none";
+    preview.src = sample.url;
+    preview.setAttribute("aria-label", sample.label);
+    preview.addEventListener("play", () => {
+      audio.pause();
+      previews.querySelectorAll("audio").forEach((other) => { if (other !== preview) other.pause(); });
+    });
+    item.append(label, preview);
+    previews.append(item);
+  }
+}
+
+get("open-voices").addEventListener("click", async () => {
+  get("voice-form").hidden = true;
+  voiceFeedback.textContent = "Caricamento delle voci…";
+  voiceDialog.showModal();
+  try {
+    voicePreferences = await api("/api/voices");
+    showVoiceChoice(voicePreferences);
+    voiceFeedback.textContent = voicePreferences.samples.length ? "" : "Anteprime non disponibili.";
+  } catch (error) {
+    voiceFeedback.textContent = error.message;
+  }
+});
+
+voiceDialog.addEventListener("close", () => previews.replaceChildren());
+get("voice-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const save = event.submitter;
+  save.disabled = true;
+  try {
+    const settings = await api("/api/voices", { voice: get("preferred-voice").value });
+    voicePreferences = { ...voicePreferences, ...settings };
+    voiceFeedback.textContent = "Voce preferita salvata.";
+  } catch (error) {
+    voiceFeedback.textContent = error.message;
+  } finally {
+    save.disabled = false;
+  }
+});
+
+get("pause-queue").addEventListener("click", async (event) => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    const settings = await api("/api/voices", { paused: !voicePreferences.paused });
+    voicePreferences = { ...voicePreferences, ...settings };
+    control.textContent = settings.paused ? "Riprendi coda" : "Pausa coda";
+    voiceFeedback.textContent = settings.paused ? "La coda si ferma al termine del segmento in corso." : "Coda riavviata.";
+  } catch (error) {
+    voiceFeedback.textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+});
+
+get("regenerate-library").addEventListener("click", async (event) => {
+  const control = event.currentTarget;
+  control.disabled = true;
+  try {
+    const result = await regenerate({ all: true });
+    if (result) voiceFeedback.textContent = get("feedback").textContent;
+  } catch (error) {
+    voiceFeedback.textContent = error.message;
+  } finally {
+    control.disabled = false;
+  }
+});
+
+const assistantDialog = get("assistant");
+const assistantFeedback = get("assistant-feedback");
+const assistantLog = get("assistant-conversation");
+const question = get("assistant-question");
+let assistantReady = false;
+let assistantBusy = false;
+let conversation = [];
+
+function setAssistantStatus(configured) {
+  assistantReady = configured;
+  get("ask-assistant").disabled = !configured || assistantBusy;
+  get("remove-google").hidden = !configured;
+  get("google-panel").open = !configured;
+  assistantFeedback.textContent = configured ? "" : "Aggiungi la chiave Google per iniziare.";
+}
+
+get("open-assistant").addEventListener("click", async () => {
+  assistantDialog.showModal();
+  if (assistantBusy) return;
+  assistantFeedback.textContent = "Verifica delle impostazioni…";
+  try {
+    setAssistantStatus((await api("/api/google-settings")).configured);
+  } catch (error) {
+    assistantFeedback.textContent = error.message;
+  }
+});
+
+async function updateGoogleKey(key, control) {
+  if (assistantBusy) return;
+  assistantBusy = true;
+  control.disabled = true;
+  get("ask-assistant").disabled = true;
+  assistantFeedback.textContent = key ? "Verifica della chiave Google…" : "Rimozione della chiave…";
+  try {
+    const result = await api("/api/google-settings", { key });
+    setAssistantStatus(result.configured);
+    assistantFeedback.textContent = result.configured ? "Chiave Google salvata." : "Chiave Google rimossa.";
+    if (!result.configured) clearConversation();
+    if (!cloud) health = await api("/api/health");
+  } catch (error) {
+    assistantFeedback.textContent = error.message;
+  } finally {
+    control.disabled = false;
+    assistantBusy = false;
+    get("ask-assistant").disabled = !assistantReady;
+  }
+}
+
+get("google-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const input = get("google-key");
+  const key = input.value.trim();
+  input.value = "";
+  if (key) updateGoogleKey(key, event.submitter);
+});
+get("remove-google").addEventListener("click", (event) => updateGoogleKey(null, event.currentTarget));
+assistantDialog.addEventListener("close", () => { get("google-key").value = ""; });
+
+function logMessage(role, text) {
+  const message = node("div", "", "conversation-message " + role);
+  message.append(node("strong", role === "user" ? "Tu" : "Assistente"), node("p", text));
+  assistantLog.hidden = false;
+  assistantLog.append(message);
+  assistantLog.scrollTop = assistantLog.scrollHeight;
+}
+
+function clearConversation() {
+  conversation = [];
+  assistantLog.replaceChildren();
+  assistantLog.hidden = true;
+  get("clear-assistant").hidden = true;
+}
+
+get("clear-assistant").addEventListener("click", clearConversation);
+get("assistant-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = question.value.trim();
+  if (!text || assistantBusy || !assistantReady) return;
+  assistantBusy = true;
+  get("ask-assistant").disabled = true;
+  get("clear-assistant").disabled = true;
+  assistantFeedback.textContent = "Gemini sta rispondendo…";
+  const user = { role: "user", text };
+  const messages = [...conversation.slice(-8), user];
+  while (messages.length > 1 && (messages[0].role !== "user" ||
+         messages.some((message) => message.text.length > 4000) ||
+         messages.reduce((length, message) => length + message.text.length, 0) > 12000)) messages.shift();
+  try {
+    const result = await api("/api/assistant", { messages });
+    conversation = [...messages, { role: "model", text: result.answer }];
+    logMessage("user", text);
+    logMessage("model", result.answer);
+    if (question.value.trim() === text) question.value = "";
+    get("clear-assistant").hidden = false;
+    assistantFeedback.textContent = "";
+  } catch (error) {
+    assistantFeedback.textContent = error.message || "Richiesta a Gemini non riuscita.";
+  } finally {
+    assistantBusy = false;
+    get("ask-assistant").disabled = !assistantReady;
+    get("clear-assistant").disabled = false;
+  }
+});
 
 function draw() {
   const search = get("search").value.trim().toLocaleLowerCase("it");

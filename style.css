@@ -88,6 +88,24 @@ dialog label { display: block; font-size: .85rem; margin: 12px 0 4px; font-weigh
 dialog :is(select, input:not([type=checkbox])) { width: 100%; }
 dialog .checkbox { display: flex; align-items: start; gap: 6px; font-weight: 400; margin-block: 15px; }
 .dialog-actions { justify-content: end; margin-top: 17px; }
+.studio-tools { display: flex; flex-wrap: wrap; gap: 9px; margin-block: 18px 22px; }
+.studio-dialog { width: min(570px, calc(100% - 32px)); max-height: 85dvh; overflow-y: auto; }
+.dialog-heading { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.dialog-heading h2 { margin: 0; }
+.studio-dialog .card-actions { margin-top: 12px; }
+.voice-previews { display: grid; gap: 12px; margin-top: 16px; }
+.voice-preview { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 11px; }
+.voice-preview audio { display: block; width: 100%; margin-top: 6px; height: 40px; }
+.google-panel { border-bottom: 1px solid var(--line); margin-top: 14px; padding-bottom: 12px; }
+.google-panel summary { cursor: pointer; font-weight: 650; }
+.studio-dialog textarea {
+  display: block; width: 100%; resize: vertical; font: inherit; color: var(--ink);
+  background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 10px;
+}
+.conversation { display: grid; gap: 10px; max-height: 38dvh; overflow-y: auto; overflow-wrap: anywhere; }
+.conversation-message { border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; }
+.conversation-message.user { background: #fff3e7; }
+.conversation-message p { margin: 4px 0 0; white-space: pre-wrap; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 680px) {
   .shell { width: calc(100% - 30px); }
