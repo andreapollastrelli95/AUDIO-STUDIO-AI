@@ -1,0 +1,560 @@
+const get = (id) => document.getElementById(id);
+const audio = get("audio");
+const stage = {
+  imported: "Da convertire", queued: "In coda", extracting: "Analisi del documento",
+  preparing: "Preparazione del testo", rendering: "Generazione degli MP3",
+  ready: "Completato", error: "Elaborazione da riprovare",
+};
+const categories = [
+  [".docx", "Guide Word"], [".pdf", "MAPPE MENTALI"], [".pptx", "SLIDE PowerPoint"],
+  ["review", "RIPASSO GENERALE"], ["other", "Altri documenti"],
+];
+const versionLabels = { full: "Integrale", summary: "Sintesi" };
+const cloud = window.AudioStudioCloud;
+const offlineCache = "audio-studio-offline-v1" + (cloud ? ":" + cloud.scope : "");
+const openDocuments = new Set();
+let documents = [];
+let offline = {};
+let filter = "";
+let health = { voices: {}, gemini: false };
+let online = true;
+let playing = null;
+let blobUrl = "";
+let editing = null;
+let lastSaved = 0;
+let uploadDepth = 0;
+
+function readStored(name, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem("audio-studio-" + name)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function store(name, value) {
+  try {
+    localStorage.setItem("audio-studio-" + name, JSON.stringify(value));
+  } catch {
+    // The local service remains available when browser storage is full.
+  }
+}
+
+offline = readStored("offline", {});
+
+function node(tag, label = "", css = "") {
+  const element = document.createElement(tag);
+  element.textContent = label;
+  if (css) element.className = css;
+  return element;
+}
+
+function report(message, isError = false) {
+  const feedback = get("feedback");
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  feedback.classList.toggle("error", isError);
+}
+
+function button(label, run, primary = false, disabled = false) {
+  const element = node("button", label, "button" + (primary ? " primary" : ""));
+  element.type = "button";
+  element.disabled = disabled;
+  element.addEventListener("click", async () => {
+    try {
+      await run();
+    } catch (error) {
+      report(error.message || "Operazione non riuscita.", true);
+    }
+  });
+  return element;
+}
+
+function duration(seconds) {
+  const safe = Math.floor(Number.isFinite(seconds) ? seconds : 0);
+  const mins = Math.floor(safe / 60);
+  return mins + ":" + String(safe % 60).padStart(2, "0");
+}
+
+function versionFor(doc, mode) {
+  if (doc.versions) return doc.versions[mode];
+  if ((doc.actual_mode || "full") === mode) return doc;
+  return { status: "imported", tracks: [], duration: 0 };
+}
+
+function mediaUrl(doc, mode, track) {
+  const revision = versionFor(doc, mode).revision;
+  return cloud ? cloud.mediaUrl(doc.id, revision, track) : "/media/" + doc.id + "/" + revision + "/" + track + ".mp3";
+}
+
+function downloadLink(doc, mode, track, title) {
+  const link = node("a", "Scarica", "button");
+  link.href = mediaUrl(doc, mode, track) + "?download=1";
+  link.download = title + " - " + versionLabels[mode] + ".mp3";
+  return link;
+}
+
+async function api(path, body, raw = false, name = "") {
+  if (cloud) return cloud.api(path);
+  const headers = { "X-Audio-Studio": "1" };
+  if (raw) headers["X-Filename"] = encodeURIComponent(name);
+  if (!raw && body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST", headers,
+    body: raw ? body : body === undefined ? undefined : JSON.stringify(body),
+    cache: "no-store",
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Richiesta non riuscita.");
+  return result;
+}
+
+function filterMatches(doc, category) {
+  if (doc.collection === "review" || category === "review") return doc.collection === category;
+  if (category === "other") return !categories.some(([extension]) => extension === doc.extension);
+  return category === doc.extension;
+}
+
+function setOnline(value) {
+  online = value;
+  get("connection").textContent = online ? (cloud ? "Biblioteca cloud privata" : "Biblioteca locale") : "Modalità offline";
+  get("upload").disabled = !online;
+  get("import").disabled = !online;
+}
+
+async function refresh(force = false) {
+  try {
+    const next = await api("/api/documents");
+    const hasChanged = JSON.stringify(documents) !== JSON.stringify(next) || !online;
+    documents = next;
+    setOnline(true);
+    store("documents", documents);
+    if (hasChanged || force) draw();
+  } catch {
+    if (online || force) {
+      documents = readStored("documents", []);
+      setOnline(false);
+      draw();
+    }
+  }
+}
+
+function audioActions(doc, mode, id, title) {
+  const path = mediaUrl(doc, mode, id);
+  const actions = document.createDocumentFragment();
+  if (online) actions.append(downloadLink(doc, mode, id, title));
+  if ("caches" in window) {
+    actions.append(button(offline[path] ? "Rimuovi offline" : "Salva offline", async () => {
+      const cache = await caches.open(offlineCache);
+      if (offline[path]) {
+        await cache.delete(path);
+        delete offline[path];
+        report("Copia offline rimossa.");
+      } else {
+        const response = await fetch(path);
+        if (!response.ok) throw new Error("Audio non disponibile per il download.");
+        const blob = await response.blob();
+        await cache.put(path, new Response(blob, {headers: {"Content-Type": "audio/mpeg"}}));
+        offline[path] = blob.size;
+        report("Traccia disponibile offline.");
+      }
+      store("offline", offline);
+      draw();
+    }, false, !online && !offline[path]));
+  }
+  return actions;
+}
+
+function canPlay(doc, mode, track = 0) {
+  return Boolean(versionFor(doc, mode).revision && (online || offline[mediaUrl(doc, mode, track)]));
+}
+
+async function remove(doc) {
+  if (!window.confirm("Eliminare il documento e i suoi audio dalla biblioteca?")) return;
+  await api("/api/documents/" + doc.id + "/delete", {});
+  if (playing?.doc.id === doc.id) {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    playing = null;
+    get("player").hidden = true;
+  }
+  if ("caches" in window) {
+    const cache = await caches.open(offlineCache);
+    for (const path of Object.keys(offline).filter((path) => path.startsWith("/media/" + doc.id + "/"))) {
+      await cache.delete(path);
+      delete offline[path];
+    }
+    store("offline", offline);
+  }
+  await refresh();
+}
+
+function isPending(version) {
+  return ["queued", "extracting", "preparing", "rendering"].includes(version.status);
+}
+
+function versionDetails(doc, mode) {
+  const version = versionFor(doc, mode);
+  const label = versionLabels[mode];
+  const pending = isPending(version);
+  const section = node("section", "", "audio-version");
+  section.append(node("h3", label));
+  const actions = node("div", "", "card-actions");
+  if (version.revision) {
+    actions.append(audioActions(doc, mode, 0, doc.title));
+    const position = bestPosition(doc, mode);
+    if (position?.time > 0) {
+      actions.append(button("Riprendi da " + duration(position.time), () => play(doc, mode, position.track, position.time), false, !canPlay(doc, mode, position.track)));
+    }
+  }
+  if (online && !cloud && !pending && version.status === "error") {
+    actions.append(button("Riprova " + label.toLocaleLowerCase("it"), async () => {
+      await api("/api/documents/" + doc.id + "/convert", {
+        mode, use_ai: Boolean(version.use_ai),
+      });
+      await refresh();
+    }));
+  }
+  if (online && !cloud && !pending && version.revision) {
+    actions.append(button("Rigenera " + label.toLocaleLowerCase("it"), () => showConvert(doc, mode)));
+  }
+  if (actions.hasChildNodes()) section.append(actions);
+  if (pending) {
+    const bar = node("progress");
+    bar.max = 100;
+    bar.value = version.progress;
+    bar.setAttribute("aria-label", label + " · " + stage[version.status]);
+    section.append(bar);
+  }
+  if (version.error) section.append(node("p", version.error, "error"));
+  if (version.warning) section.append(node("p", version.warning, "muted"));
+  for (const track of version.tracks) {
+    const item = node("div", "", "track");
+    const controls = node("div", "", "track-buttons");
+    controls.append(button("Ascolta", () => play(doc, mode, track.id), false, !canPlay(doc, mode, track.id)));
+    controls.append(audioActions(doc, mode, track.id, track.title));
+    if (online && !cloud && !pending) controls.append(button("Rinomina", () => showEditor(doc, mode, track)));
+    const copy = offline[mediaUrl(doc, mode, track.id)] ? " · Offline" : "";
+    item.append(node("span", track.title + " · " + duration(track.duration) + copy, "track-label"), controls);
+    section.append(item);
+  }
+  return section;
+}
+
+function makeCard(doc) {
+  const card = node("article", "", "document");
+  const header = node("div", "", "document-header");
+  const badge = node("span", doc.extension.slice(1).toUpperCase(), "file-glyph");
+  badge.setAttribute("aria-hidden", "true");
+  const name = node("div");
+  name.append(node("h3", doc.title, "doc-title"));
+  const type = [doc.kind, doc.subject !== doc.title ? doc.subject : ""].filter(Boolean).join(" · ");
+  name.append(node("span", type, "doc-info"));
+  header.append(badge, name);
+  const playActions = node("div", "", "document-audio");
+  for (const [mode, label] of Object.entries(versionLabels)) {
+    const version = versionFor(doc, mode);
+    const action = node("div", "", "audio-action");
+    const start = button(
+      "Ascolta " + label.toLocaleLowerCase("it"),
+      () => play(doc, mode, 0),
+      mode === "full",
+      !canPlay(doc, mode),
+    );
+    action.append(start, node(
+      "small",
+      version.revision ? duration(version.duration) + " · MP3" : stage[version.status],
+      version.status === "error" ? "error" : "muted",
+    ));
+    playActions.append(action);
+  }
+  header.append(playActions);
+  card.append(header);
+
+  const details = node("details", "", "document-details");
+  details.open = openDocuments.has(doc.id);
+  details.addEventListener("toggle", () => {
+    if (details.open) openDocuments.add(doc.id);
+    else openDocuments.delete(doc.id);
+  });
+  details.append(node("summary", "Tracce e download"));
+  const body = node("div", "", "details-body");
+  if (online && !cloud) {
+    const actions = node("div", "", "card-actions");
+    const pending = Object.keys(versionLabels).some((mode) => isPending(versionFor(doc, mode)));
+    actions.append(button("Modifica", () => showEditor(doc)));
+    actions.append(button("Elimina", () => remove(doc), false, pending));
+    body.append(actions);
+  }
+  for (const mode of Object.keys(versionLabels)) body.append(versionDetails(doc, mode));
+  details.append(body);
+  card.append(details);
+  return card;
+}
+
+function draw() {
+  const search = get("search").value.trim().toLocaleLowerCase("it");
+  const populated = categories.filter(([value]) => documents.some((doc) => filterMatches(doc, value)));
+  const filters = populated.length ? populated : categories.slice(0, 3);
+  if (!filters.some(([value]) => value === filter)) filter = filters[0][0];
+  const available = documents.filter((doc) => filterMatches(doc, filter) && [
+    doc.title, doc.kind, doc.subject,
+    ...Object.keys(versionLabels).flatMap((mode) => versionFor(doc, mode).tracks.map((track) => track.title)),
+  ].some((value) => value?.toLocaleLowerCase("it").includes(search)));
+  const total = documents.length;
+  const ready = documents.filter((doc) => Object.keys(versionLabels).every((mode) => versionFor(doc, mode).revision)).length;
+  const offlineBytes = Object.values(offline).reduce((sum, size) => sum + size, 0);
+  get("counts").textContent = [
+    total + (total === 1 ? " documento" : " documenti"),
+    ready + " con entrambi gli MP3",
+    offlineBytes ? (offlineBytes / 1024 / 1024).toLocaleString("it", { maximumFractionDigits: 1 }) + " MB offline" : "",
+  ].filter(Boolean).join(" · ");
+  get("filters").replaceChildren(...filters.map(([value, name]) => {
+    const choice = button(name, () => { filter = value; draw(); });
+    choice.setAttribute("aria-pressed", String(value === filter));
+    return choice;
+  }));
+  get("documents").replaceChildren(...(available.length ? available.map(makeCard) : [
+    node("p", total ? "Nessun documento corrisponde alla ricerca." :
+      cloud ? "Gli audio della biblioteca saranno visibili dopo l’accesso." : "Carica o importa i tuoi documenti per iniziare.", "empty"),
+  ]));
+}
+
+function showConvert(doc, mode) {
+  if (get("settings").open) return;
+  const version = versionFor(doc, mode);
+  get("convert-form").dataset.id = doc.id;
+  get("convert-title").textContent = doc.title;
+  get("mode").value = mode;
+  get("use-ai").disabled = !health.gemini;
+  get("use-ai").checked = health.gemini && Boolean(version.use_ai);
+  get("ai-option").hidden = mode !== "summary" || !health.gemini;
+  get("voice-error").hidden = Object.keys(health.voices).length > 0;
+  get("convert-start").disabled = !get("voice-error").hidden;
+  get("settings").showModal();
+}
+
+function showEditor(doc, mode = "full", track = null) {
+  editing = { doc, mode, track };
+  get("edit-heading").textContent = track ? "Rinomina traccia" : "Modifica documento";
+  get("edit-title").value = track?.title || doc.title;
+  get("edit-subject").value = doc.subject;
+  get("subject-field").hidden = Boolean(track);
+  get("editor").showModal();
+}
+
+function bestPosition(doc, mode) {
+  const previous = versionFor(doc, mode).position;
+  const local = readStored("position-" + doc.id + "-" + mode, mode === "full" ? readStored("position-" + doc.id, null) : null);
+  return local && (!previous || local.saved >= previous.saved) ? local : previous;
+}
+
+function savePosition(send = false) {
+  if (!playing || !Number.isFinite(audio.duration)) return;
+  const saved = { track: playing.id, time: audio.currentTime, saved: Date.now() / 1000 };
+  store("position-" + playing.doc.id + "-" + playing.mode, saved);
+  if (send && online && !cloud) api("/api/documents/" + playing.doc.id + "/edit", { mode: playing.mode, position: saved }).catch(() => {});
+}
+
+async function play(doc, mode, id, seconds = 0) {
+  const track = versionFor(doc, mode).tracks.find((item) => item.id === id);
+  if (id !== 0 && !track) return;
+  const path = mediaUrl(doc, mode, id);
+  savePosition(true);
+  if (blobUrl) {
+    URL.revokeObjectURL(blobUrl);
+    blobUrl = "";
+  }
+  const offlineCopy = !online && offline[path] && "caches" in window
+    ? await (await caches.open(offlineCache)).match(path) : null;
+  if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
+  if (offlineCopy) blobUrl = URL.createObjectURL(await offlineCopy.blob());
+  const title = track?.title || versionLabels[mode];
+  playing = { doc, mode, id };
+  get("player").hidden = false;
+  get("track-title").textContent = title;
+  get("document-title").textContent = doc.title;
+  get("download").href = blobUrl || path + "?download=1";
+  get("download").download = (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
+  audio.src = blobUrl || path;
+  if (seconds > 0) audio.currentTime = seconds;
+  audio.playbackRate = Number(get("rate").value);
+  if ("mediaSession" in navigator && "MediaMetadata" in window) {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title, album: doc.title, artist: "Audio Studio AI",
+      artwork: [{ src: new URL("./icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }],
+    });
+  }
+  await audio.play();
+}
+
+function adjacent(direction) {
+  if (!playing) return;
+  const target = versionFor(playing.doc, playing.mode).tracks.find((track) => track.id === playing.id + direction);
+  if (target) play(playing.doc, playing.mode, target.id).catch((error) => report(error.message, true));
+}
+
+function seekBy(seconds) {
+  if (Number.isFinite(audio.duration)) audio.currentTime = Math.max(0, Math.min(audio.duration, audio.currentTime + seconds));
+}
+
+function renderTime() {
+  const position = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  get("elapsed").textContent = duration(position);
+  get("duration").textContent = duration(audio.duration);
+  get("seek").max = Number.isFinite(audio.duration) ? audio.duration : 0;
+  get("seek").value = position;
+}
+
+function updatePlayButton() {
+  get("toggle").textContent = audio.paused ? "▶" : "❚❚";
+  get("toggle").setAttribute("aria-label", audio.paused ? "Riproduci" : "Pausa");
+}
+
+async function upload(files) {
+  if (!files.length || !online) return;
+  const totals = { added: 0, existing: 0, errors: [] };
+  get("upload").disabled = true;
+  for (const [index, file] of files.entries()) {
+    report("Caricamento " + (index + 1) + " di " + files.length + " · " + file.name);
+    try {
+      const result = await api("/api/upload", file, true, file.name);
+      totals.added += result.added;
+      totals.existing += result.existing;
+      totals.errors.push(...result.errors);
+    } catch (error) {
+      totals.errors.push(file.name + " · " + error.message);
+    }
+  }
+  await refresh(true);
+  importMessage(totals);
+}
+
+function importMessage(result) {
+  const counts = result.added + " importati · " + result.existing + " già in biblioteca";
+  report([counts, ...result.errors].join(" · "), result.errors.length > 0);
+}
+
+get("upload").addEventListener("click", () => get("files").click());
+get("files").addEventListener("change", (event) => {
+  const files = Array.from(event.target.files);
+  event.target.value = "";
+  upload(files);
+});
+get("import").addEventListener("click", async () => {
+  get("import").disabled = true;
+  try {
+    report("Importazione dalle cartelle sul PC…");
+    const result = await api("/api/import", {});
+    await refresh(true);
+    importMessage(result);
+  } catch (error) {
+    report(error.message, true);
+  } finally {
+    get("import").disabled = !online;
+  }
+});
+get("search").addEventListener("input", draw);
+const uploadZone = get("upload-zone");
+uploadZone.addEventListener("dragenter", (event) => {
+  event.preventDefault();
+  uploadDepth += 1;
+  uploadZone.dataset.dragging = "";
+});
+uploadZone.addEventListener("dragover", (event) => event.preventDefault());
+uploadZone.addEventListener("dragleave", () => {
+  if (--uploadDepth <= 0) delete uploadZone.dataset.dragging;
+});
+uploadZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  uploadDepth = 0;
+  delete uploadZone.dataset.dragging;
+  upload(Array.from(event.dataTransfer.files));
+});
+get("cancel").addEventListener("click", () => get("settings").close());
+get("edit-cancel").addEventListener("click", () => get("editor").close());
+get("mode").addEventListener("change", () => {
+  get("ai-option").hidden = get("mode").value !== "summary" || !health.gemini;
+});
+get("convert-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const mode = get("mode").value;
+  const options = { mode, use_ai: mode === "summary" && get("use-ai").checked };
+  try {
+    await api("/api/documents/" + event.target.dataset.id + "/convert", options);
+    get("settings").close();
+    await refresh();
+  } catch (error) {
+    get("settings").close();
+    report(error.message, true);
+  }
+});
+get("edit-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const { doc, mode, track } = editing;
+  const title = get("edit-title").value;
+  const payload = track
+    ? { mode, track: track.id, track_title: title }
+    : { title, subject: get("edit-subject").value };
+  try {
+    await api("/api/documents/" + doc.id + "/edit", payload);
+    get("editor").close();
+    await refresh();
+  } catch (error) {
+    get("editor").close();
+    report(error.message, true);
+  }
+});
+get("toggle").addEventListener("click", () => {
+  if (audio.paused) audio.play().catch((error) => report(error.message, true));
+  else audio.pause();
+});
+get("previous").addEventListener("click", () => adjacent(-1));
+get("next").addEventListener("click", () => adjacent(1));
+get("rewind").addEventListener("click", () => seekBy(-15));
+get("forward").addEventListener("click", () => seekBy(15));
+get("seek").addEventListener("input", (event) => { audio.currentTime = Number(event.target.value); });
+const savedRate = readStored("rate", "1");
+get("rate").value = Array.from(get("rate").options).some((option) => option.value === savedRate) ? savedRate : "1";
+audio.preservesPitch = true;
+get("rate").addEventListener("change", () => {
+  audio.playbackRate = Number(get("rate").value);
+  store("rate", get("rate").value);
+});
+audio.addEventListener("durationchange", renderTime);
+audio.addEventListener("play", updatePlayButton);
+audio.addEventListener("pause", () => { updatePlayButton(); savePosition(true); });
+audio.addEventListener("timeupdate", () => {
+  renderTime();
+  if (Date.now() - lastSaved > 2500) {
+    lastSaved = Date.now();
+    savePosition();
+  }
+});
+audio.addEventListener("ended", () => {
+  savePosition(true);
+  if (playing?.id) adjacent(1);
+});
+window.addEventListener("pagehide", () => savePosition());
+window.addEventListener("online", () => refresh());
+window.addEventListener("offline", () => refresh());
+if ("mediaSession" in navigator) {
+  const handlers = {
+    play: () => audio.play().catch(() => {}), pause: () => audio.pause(),
+    seekforward: () => seekBy(15), seekbackward: () => seekBy(-15),
+    previoustrack: () => adjacent(-1), nexttrack: () => adjacent(1),
+    seekto: ({ seekTime }) => { audio.currentTime = seekTime; },
+  };
+  for (const [action, handler] of Object.entries(handlers)) {
+    try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* Browser-specific */ }
+  }
+}
+if (cloud) {
+  get("upload-zone").hidden = true;
+  cloud.bind(() => refresh(true));
+}
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+api("/api/health").then((value) => { health = value; }).catch(() => {});
+refresh(true);
+setInterval(refresh, 3000);
