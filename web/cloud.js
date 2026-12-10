@@ -97,9 +97,21 @@
         clip: { start: (track.offset - audioOffset) * secondsPerByte, duration: track.bytes * secondsPerByte },
       };
     },
-    api(path) {
+    async api(path, body) {
       if (path === "/api/documents") return catalog();
       if (path === "/api/health") return Promise.resolve({ ready: true, voices: {}, gemini: false });
+      if (["/api/google-settings", "/api/assistant", "/api/voices"].includes(path)) {
+        if (!key || invalidKey) throw new Error("Apri la biblioteca con il tuo codice personale.");
+        const response = await fetch(window.AudioStudioCloudEndpoint + path.slice(4), {
+          method: "POST",
+          headers: { "X-Studio-Key": key, "Content-Type": "application/json" },
+          body: JSON.stringify(body ?? {}),
+          cache: "no-store",
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Richiesta non riuscita.");
+        return result;
+      }
       throw new Error("Questa operazione è disponibile nell’app del PC.");
     },
     bind(refresh) {

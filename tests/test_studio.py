@@ -167,7 +167,7 @@ class StudioTests(unittest.TestCase):
 
     def test_mp3_playback_range_resume_and_offline(self):
         if not media.voices():
-            self.skipTest("Voci Piper assenti")
+            self.skipTest("Nessuna voce neurale installata")
         from playwright.sync_api import sync_playwright
 
         edge = Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe"
@@ -184,7 +184,9 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(page.locator("#voice").count(), 0)
             self.assertEqual(page.locator("#rate option").evaluate_all("(options) => options.map((option) => option.value)"),
                              ["1", "1.25", "1.5", "1.75", "2", "2.25", "2.5", "3"])
-            with patch.dict(os.environ, {"AUDIO_STUDIO_AUTO_CONVERT": "1"}):
+            with patch.dict(os.environ, {"AUDIO_STUDIO_AUTO_CONVERT": "1"}), patch.object(
+                studio, "preferred_voice", return_value=next(iter(media.voices())),
+            ):
                 page.locator("#files").set_input_files({
                     "name": "Collaudo del lettore.txt",
                     "mimeType": "text/plain",
@@ -233,6 +235,33 @@ class StudioTests(unittest.TestCase):
             self.assertTrue(page.locator("audio").evaluate("(audio) => audio.src.startsWith('blob:')"))
             self.assertFalse(errors)
             browser.close()
+
+    def test_regeneration_reuses_text_and_preserves_playback_on_failure(self):
+        doc, _ = studio.add("Voce di prova.txt", b"Originale di prova per la rigenerazione.", auto=False)
+        key = doc["id"]
+        revision = "a" * 16
+        folder = studio.doc_dir(key) / revision
+        folder.mkdir()
+        plan = {"sections": [{"title": "Originale", "text": SAMPLE}], "warnings": [], "mode": "full"}
+        (folder / "sections.json").write_text(json.dumps(plan), encoding="utf-8")
+        (folder / "complete.mp3").write_bytes(b"old audio")
+        position = {"track": 0, "time": 8, "saved": 1}
+        studio.change_version(
+            key, "full", status="ready", revision=revision, voice="cosimo", position=position,
+            tracks=[{"id": 1, "title": "Capitolo rinominato", "file": "track-1.mp3", "duration": 12}],
+            job={"voice": "giuseppe", "use_ai": False, "reuse": True},
+        )
+        with patch.object(studio, "prepare") as prepare, patch.object(
+            studio, "render", side_effect=RuntimeError("Voce non disponibile"),
+        ) as failed:
+            studio.convert(key, "full")
+            prepare.assert_not_called()
+            self.assertEqual(failed.call_args.args[0], SAMPLE)
+        version = studio.load(key)["versions"]["full"]
+        self.assertEqual((version["status"], version["revision"], version["voice"], version["position"]),
+                         ("ready", revision, "cosimo", position))
+        with self.request(f"/media/{key}/{revision}/0.mp3") as response:
+            self.assertEqual(response.read(), b"old audio")
 
 
 if __name__ == "__main__":

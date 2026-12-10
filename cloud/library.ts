@@ -5,7 +5,20 @@ const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const readHash = "__STUDIO_READ_SHA256__";
 const writeHash = "__STUDIO_WRITE_SHA256__";
 const audioPath = /^[a-f0-9]{64}\/[a-f0-9]{16}\.mp3$/;
+const previewId = /^[a-z][a-z0-9-]{0,40}$/;
+const previewPath = /^samples\/[a-z][a-z0-9-]{0,40}\.mp3$/;
 const signedLifetime = 6 * 60 * 60;
+const assistantModel = "gemini-3.1-flash-lite";
+const googleEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + assistantModel;
+const encoder = new TextEncoder();
+const privateObject = "/object/authenticated/" + bucket + "/";
+const storedObject = "/object/" + bucket + "/";
+
+class RequestError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
 
 function json(body: unknown, status: number, headers: Headers) {
   return Response.json(body, { status, headers });
@@ -35,6 +48,173 @@ function signedUrl(path: string) {
   return value.href;
 }
 
+async function privateJson(path: string, fallback: unknown) {
+  const response = await store(privateObject + path);
+  if ([400, 404].includes(response.status)) return fallback;
+  if (!response.ok) throw new Error("Impostazioni non disponibili.");
+  return response.json();
+}
+
+async function saveJson(path: string, value: unknown) {
+  if (!(await store(storedObject + path, "POST", value, true)).ok) {
+    throw new Error("Impostazioni non salvate.");
+  }
+}
+
+async function settingsKey() {
+  const namespace = encoder.encode("audio-studio:google-settings:v1:" + serviceKey);
+  const hash = await crypto.subtle.digest("SHA-256", namespace);
+  return crypto.subtle.importKey("raw", hash, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+function encodeBytes(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function decodeBytes(value: string) {
+  return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+}
+
+async function googleKey() {
+  const record = await privateJson("settings/google.json", {});
+  if (!record.encrypted) return null;
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: decodeBytes(record.iv) }, await settingsKey(), decodeBytes(record.encrypted),
+    );
+    return new TextDecoder().decode(plain);
+  } catch {
+    throw new RequestError("Salva di nuovo la chiave API Google nelle impostazioni.", 409);
+  }
+}
+
+async function google(key: string, input?: unknown) {
+  let response: Response;
+  try {
+    response = await fetch(googleEndpoint + (input ? ":generateContent" : ""), {
+      method: input ? "POST" : "GET",
+      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+      body: input ? JSON.stringify(input) : undefined,
+      signal: AbortSignal.timeout(input ? 65_000 : 15_000),
+    });
+  } catch {
+    throw new RequestError("Google Gemini non è raggiungibile. Riprova tra poco.", 502);
+  }
+  if (response.status === 429) throw new RequestError("Quota Google esaurita. Riprova dopo il ripristino.", 429);
+  if ([400, 401, 403, 404].includes(response.status)) {
+    throw new RequestError("Google ha rifiutato la richiesta. Verifica la chiave e l’accesso al modello.");
+  }
+  if (!response.ok) throw new RequestError("Google Gemini non è disponibile. Riprova tra poco.", 502);
+  return response.json();
+}
+
+async function inputJson(request: Request) {
+  const reader = request.body?.getReader();
+  if (!reader) throw new RequestError("Richiesta mancante.");
+  const decoder = new TextDecoder();
+  let input = "";
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 65536) {
+        await reader.cancel();
+        throw new RequestError("La richiesta supera la dimensione consentita.", 413);
+      }
+      input += decoder.decode(value, { stream: true });
+    }
+    const value = JSON.parse(input + decoder.decode());
+    if (!value || Array.isArray(value) || typeof value !== "object") throw new Error();
+    return value;
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError("Richiesta non valida.");
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function googleSettings(input: { key?: string | null }) {
+  if (!("key" in input)) {
+    return { configured: Boolean((await privateJson("settings/google.json", {})).encrypted), model: assistantModel };
+  }
+  const key = typeof input.key === "string" ? input.key.trim() : input.key;
+  if (key !== null) {
+    if (typeof key !== "string" || !/^[A-Za-z0-9_-]{20,128}$/.test(key)) {
+      throw new RequestError("Inserisci una chiave API Google valida.");
+    }
+    await google(key);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await settingsKey(), encoder.encode(key));
+    await saveJson("settings/google.json", { iv: encodeBytes(iv), encrypted: encodeBytes(new Uint8Array(encrypted)) });
+  } else {
+    await saveJson("settings/google.json", { encrypted: null });
+  }
+  return { configured: Boolean(key), model: assistantModel };
+}
+
+async function askAssistant(input: { messages: { role: string; text: string }[] }) {
+  if (!Array.isArray(input.messages) || input.messages.length < 1 || input.messages.length > 9) {
+    throw new RequestError("Inserisci una domanda per l’assistente.");
+  }
+  let remaining = 12000;
+  const contents = input.messages.map((message) => {
+    if (!message || !["user", "model"].includes(message.role) || typeof message.text !== "string") {
+      throw new RequestError("Messaggio non valido.");
+    }
+    const text = message.text.trim();
+    remaining -= text.length;
+    if (!text || text.length > 4000 || remaining < 0) throw new RequestError("La conversazione è troppo lunga.");
+    return { role: message.role, parts: [{ text }] };
+  });
+  if (contents.at(-1)?.role !== "user") throw new RequestError("Inserisci una domanda per l’assistente.");
+  const key = await googleKey();
+  if (!key) throw new RequestError("Aggiungi una chiave Google nell’Assistente AI.");
+  const result = await google(key, {
+    systemInstruction: { parts: [{ text: "Sei l’assistente di studio privato di AUDIO STUDIO AI. Rispondi in italiano, con chiarezza. Distingui fatti, interpretazioni e incertezze. Per domande giuridiche non inventare norme, date o citazioni. Precisa quando serve consultare una fonte ufficiale." }] },
+    contents,
+    generationConfig: { maxOutputTokens: 1600, temperature: 0.3 },
+  });
+  const parts: { text?: string; thought?: boolean }[] = result.candidates?.[0]?.content?.parts ?? [];
+  const answer = parts.filter((part) => part.text && !part.thought).map((part) => part.text!.trim()).join("\n\n");
+  if (!answer) throw new RequestError("L’assistente non ha restituito una risposta. Prova a riformulare la domanda.");
+  return { answer };
+}
+
+async function sign(paths: string[]) {
+  if (!paths.length) return {};
+  const res = await store("/object/sign/" + bucket, "POST", { paths, expiresIn: signedLifetime });
+  if (!res.ok) throw new Error("Firma degli audio non riuscita.");
+  const allowed = await res.json();
+  return Object.fromEntries(allowed.map(({ path, signedURL, signedUrl: alias }: {
+    path: string; signedURL?: string; signedUrl?: string;
+  }) => [path, signedUrl(signedURL ?? alias!)]));
+}
+
+async function voiceSettings(input: { voice?: string }) {
+  const data = await privateJson("samples.json", { preferred: "giuseppe", samples: [] });
+  if (!Array.isArray(data.samples)) throw new Error("Provini non disponibili.");
+  const samples = data.samples.filter((sample: { id: string }) => previewId.test(sample.id));
+  const filename = (id: string) => "samples/" + id + ".mp3";
+  let { voice } = await privateJson("settings/voice.json", { voice: data.preferred });
+  if ("voice" in input) {
+    if (typeof input.voice !== "string" || !samples.some((sample: { id: string }) => sample.id === input.voice)) {
+      throw new RequestError("La voce scelta non è disponibile.");
+    }
+    voice = input.voice;
+    await saveJson("settings/voice.json", { voice });
+    return { voice };
+  }
+  const urls = await sign(samples.map((sample: { id: string }) => filename(sample.id)));
+  return {
+    voice,
+    voices: Object.fromEntries(samples.map((sample: { id: string; label: string }) => [sample.id, sample.label])),
+    samples: samples.map((sample: { id: string }) => ({ ...sample, url: urls[filename(sample.id)] })),
+  };
+}
+
 Deno.serve(async (request: Request) => {
   const origin = request.headers.get("Origin");
   const headers = new Headers({
@@ -51,7 +231,7 @@ Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (request.method !== "POST") return json({ error: "Metodo non consentito." }, 405, headers);
   const action = new URL(request.url).pathname.split("/").pop();
-  const read = action === "catalog";
+  const read = action === "catalog" || action === "assistant" || action === "google-settings" || action === "voices";
   const write = action === "upload";
   if (!read && !write) return json({ error: "Risorsa non trovata." }, 404, headers);
 
@@ -60,8 +240,9 @@ Deno.serve(async (request: Request) => {
       return json({ error: "Codice privato non valido." }, 401, headers);
     }
     if (write) {
-      const { path } = await request.json();
-      if (typeof path !== "string" || (path !== "catalog.json" && !audioPath.test(path))) {
+      const { path } = await inputJson(request);
+      if (typeof path !== "string" || (path !== "catalog.json" && path !== "samples.json"
+          && !audioPath.test(path) && !previewPath.test(path))) {
         return json({ error: "Percorso non valido." }, 400, headers);
       }
       const result = await store("/object/upload/sign/" + bucket + "/" + path, "POST", {}, true);
@@ -69,8 +250,11 @@ Deno.serve(async (request: Request) => {
       const token = await result.json();
       return json({ url: signedUrl(token.url ?? token.signedURL) }, 200, headers);
     }
+    if (action === "google-settings") return json(await googleSettings(await inputJson(request)), 200, headers);
+    if (action === "assistant") return json(await askAssistant(await inputJson(request)), 200, headers);
+    if (action === "voices") return json(await voiceSettings(await inputJson(request)), 200, headers);
 
-    const record = await store("/object/authenticated/" + bucket + "/catalog.json");
+    const record = await store(privateObject + "catalog.json");
     if (record.status === 404 || record.status === 400) {
       return json({ error: "La biblioteca è in preparazione." }, 503, headers);
     }
@@ -79,15 +263,11 @@ Deno.serve(async (request: Request) => {
     const paths = catalog.documents.flatMap((doc: { versions: Record<string, { cloud_path: string }> }) =>
       Object.values(doc.versions).map((version) => version.cloud_path));
     if (paths.some((path: string) => !audioPath.test(path))) throw new Error("Catalogo non valido.");
-    const res = await store("/object/sign/" + bucket, "POST", { paths, expiresIn: signedLifetime });
-    if (!res.ok) throw new Error("Firma degli audio non riuscita.");
-    const allowed = await res.json();
-    const urls = Object.fromEntries(allowed.map(({ path, signedURL, signedUrl: alias }: {
-      path: string; signedURL?: string; signedUrl?: string;
-    }) => [path, signedUrl(signedURL ?? alias!)]));
+    const urls = await sign(paths);
     if (paths.some((path: string) => !urls[path])) throw new Error("Audio non disponibile.");
     return json({ documents: catalog.documents, urls, expiresAt: Date.now() + signedLifetime * 1000 }, 200, headers);
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestError) return json({ error: error.message }, error.status, headers);
     return json({ error: "La biblioteca privata non è disponibile. Riprova tra poco." }, 502, headers);
   }
 });

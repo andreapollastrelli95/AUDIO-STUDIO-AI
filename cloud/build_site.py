@@ -1,4 +1,4 @@
-"""Build the read-only GitHub Pages app in a directory outside the source tree."""
+"""Build the static GitHub Pages app in a directory outside the source tree."""
 import json
 from pathlib import Path
 import shutil

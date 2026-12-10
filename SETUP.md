@@ -6,15 +6,15 @@ L’ambiente locale è in .runtime. Se è presente in questa cartella, usa **Avv
 
 1. Installa Python 3.13 per Windows e crea l’ambiente con `python -m venv .runtime/venv`.
 2. Esegui `.runtime/venv/Scripts/python.exe -m pip install -r requirements.txt`.
-3. L’app usa la voce italiana maschile Cosimo installata in Windows. Come riserva, puoi scaricare Riccardo x_low e il suo file .onnx.json dal [catalogo delle voci Piper](https://huggingface.co/rhasspy/piper-voices/tree/main/it/it_IT) e metterli in .runtime/voices.
+3. Giuseppe e Diego usano [edge-tts](https://github.com/rany2/edge-tts) con un collegamento Internet. Per usare Nicola sul PC anche offline, copia `kokoro-v1.0.int8.onnx` e `voices-v1.0.bin` dai [rilasci Kokoro ONNX](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) in `.runtime/voices/kokoro`.
 4. Metti ita.traineddata ed eng.traineddata da [Tesseract tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0) in .runtime/tessdata.
 5. Avvia la biblioteca da **Avvia AUDIO STUDIO AI.cmd**.
 
 ## Gemini
 
-Usa la variabile già disponibile GEMINI_API_KEY oppure copia .env.example in .env e valorizza GEMINI_API_KEY_PRIMARY. Le variabili di riserva sono previste per guasti temporanei o problemi di accesso. Quando il servizio segnala la quota esaurita, la conversione si ferma fino al ripristino.
+Apri **Assistente AI → Chiave API Google** per configurare il servizio. Per il piano gratuito usa una [chiave Google AI Studio](https://aistudio.google.com/apikey) associata a un progetto senza fatturazione attiva. Sul PC puoi anche usare GEMINI_API_KEY o GEMINI_API_KEY_PRIMARY in .env. Imposta la chiave separatamente sul sito per usarlo da iPhone con il PC spento.
 
-La lettura locale può funzionare senza connessione dopo l’installazione. L’uso di Gemini dipende dal piano associato alla chiave. [Condizioni e prezzi Gemini](https://ai.google.dev/gemini-api/docs/pricing)
+L’uso di Gemini dipende dal piano associato alla chiave. L’app segnala l’esaurimento della quota. [Prezzi e disponibilità Gemini](https://ai.google.dev/gemini-api/docs/pricing)
 
 ## Lettore iPhone
 

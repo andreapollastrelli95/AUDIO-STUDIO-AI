@@ -15,6 +15,8 @@ import time
 from urllib.parse import quote, unquote, urlsplit
 from zipfile import BadZipFile, ZipFile
 
+import google_ai
+import voice_studio
 from studio_media import extract, prepare, render, join_audio, voices
 
 ROOT = Path(__file__).resolve().parent
@@ -34,8 +36,10 @@ LOCK = threading.RLock()
 WORK = ThreadPoolExecutor(max_workers=max(1, min(6, (os.cpu_count() or 2) - 2)))
 PHASES = {"queued", "extracting", "preparing", "rendering"}
 VERSIONS = {"full": "Integrale", "summary": "Sintesi"}
-AUDIO_RECIPE = 3
+AUDIO_RECIPE = 4
 ACTIVE = set()
+RUN_QUEUE = threading.Event()
+RUN_QUEUE.set()
 SOURCE_LOCKS = tuple(threading.Lock() for _ in range(32))
 STATIC = {
     "/": "index.html", "/app.js": "app.js", "/style.css": "style.css",
@@ -213,9 +217,16 @@ def cached_source(path, document):
 def convert(key, mode):
     folder = doc_dir(key)
     try:
-        document = change_version(key, mode, status="extracting", progress=5)
+        RUN_QUEUE.wait()
+        document = load(key)
         version = document["versions"][mode]
-        options = {"mode": mode, "voice": version["voice"], "use_ai": version["use_ai"], "recipe": AUDIO_RECIPE}
+        job = version["job"]
+        previous = version.get("revision") if job["reuse"] else None
+        ready = bool(version.get("revision"))
+        options = {"mode": mode, "voice": job["voice"], "use_ai": job["use_ai"], "recipe": AUDIO_RECIPE}
+        if previous:
+            options["plan"] = version.get("plan_revision") or previous
+        change_version(key, mode, status="ready" if ready else "extracting", progress=5)
         fingerprint = sha256(json.dumps(options, sort_keys=True).encode()).hexdigest()[:16]
         output = folder / fingerprint
         output.mkdir(exist_ok=True)
@@ -223,48 +234,86 @@ def convert(key, mode):
         if plan_file.exists():
             plan = json.loads(plan_file.read_text(encoding="utf-8"))
         else:
-            source_path = folder / f"source{document['extension']}"
-            source = None if options["use_ai"] else cached_source(source_path, document)
+            if previous:
+                cached_plan = folder / previous / "sections.json"
+                if not cached_plan.is_file():
+                    raise ValueError("Il testo già preparato non è disponibile per questa versione.")
+                plan = json.loads(cached_plan.read_text(encoding="utf-8"))
+            else:
+                source_path = folder / f"source{document['extension']}"
+                source = None if options["use_ai"] else cached_source(source_path, document)
 
-            def preparing():
-                change_version(key, mode, status="preparing", progress=12)
+                def preparing():
+                    change_version(key, mode, status="ready" if ready else "preparing", progress=12)
 
-            plan = prepare(source_path, document | options, output, preparing, source=source)
+                plan = prepare(source_path, document | options, output, preparing, source=source)
             temporary = plan_file.with_suffix(".tmp")
             temporary.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
             temporary.replace(plan_file)
         warnings = plan["warnings"]
         tracks = []
         for index, section in enumerate(plan["sections"], start=1):
-            change_version(key, mode, status="rendering", progress=20 + round(75 * (index - 1) / len(plan["sections"])))
+            RUN_QUEUE.wait()
+            change_version(key, mode, status="ready" if ready else "rendering",
+                           progress=20 + round(75 * (index - 1) / len(plan["sections"])))
             filename = f"track-{index}.mp3"
             duration_path = output / f"track-{index}.duration"
             if (output / filename).is_file() and duration_path.is_file():
                 duration = float(duration_path.read_text(encoding="ascii"))
             else:
-                duration = render(section["text"], options["voice"], output / filename)
+                duration = render(section["text"], options["voice"], output / filename, checkpoint=RUN_QUEUE.wait)
                 duration_path.write_text(str(duration), encoding="ascii")
             tracks.append({"id": index, "title": section["title"], "file": filename, "duration": duration})
-        join_audio(output, [track["file"] for track in tracks])
-        change_version(
-            key, mode, status="ready", progress=100, tracks=tracks, revision=fingerprint,
-            duration=sum(track["duration"] for track in tracks), recipe=AUDIO_RECIPE,
-            warning=" ".join(warnings), error="",
-        )
+        RUN_QUEUE.wait()
+        if not (output / "complete.mp3").is_file():
+            join_audio(output, [track["file"] for track in tracks])
+        with LOCK:
+            document = load(key)
+            live = document["versions"][mode]
+            history = live.get("history", {})
+            if live.get("revision") and live["revision"] != fingerprint:
+                history[live["revision"]] = {"tracks": live["tracks"]}
+            history.pop(fingerprint, None)
+            if previous:
+                titles = {track["id"]: track["title"] for track in live["tracks"]}
+                for track in tracks:
+                    track["title"] = titles.get(track["id"], track["title"])
+            live.update(
+                status="ready", progress=100, tracks=tracks, revision=fingerprint, history=history,
+                duration=sum(track["duration"] for track in tracks), recipe=AUDIO_RECIPE,
+                voice=options["voice"], use_ai=options["use_ai"], plan_revision=options.get("plan", fingerprint),
+                warning=" ".join(warnings), error="", job=None,
+            )
+            store(document)
     except Exception as error:
-        change_version(key, mode, status="error", error=str(error) or "Elaborazione interrotta. Riprova.")
+        with LOCK:
+            ready = bool(load(key)["versions"][mode].get("revision"))
+            change_version(
+                key, mode, status="ready" if ready else "error", progress=100 if ready else 0,
+                job=None, error=str(error) or "Elaborazione interrotta. Riprova.",
+            )
     finally:
         with LOCK:
             ACTIVE.discard((key, mode))
 
 
-def enqueue(key, mode, voice, use_ai):
+def preferred_voice():
+    return voice_studio.preferences()["voice"]
+
+
+def enqueue(key, mode, voice, use_ai, *, reuse=False):
     with LOCK:
         if mode not in VERSIONS or voice not in voices() or not isinstance(use_ai, bool):
-            raise ValueError("Seleziona una modalità e una voce disponibili.")
+            raise ValueError("Seleziona una voce disponibile in Impostazioni voce.")
+        document = load(key)
+        version = document["versions"][mode]
         if (key, mode) in ACTIVE:
-            return load(key)
-        document = change_version(key, mode, status="queued", voice=voice, use_ai=use_ai and mode == "summary", error="", progress=0)
+            return document
+        if reuse and (not version.get("revision") or version.get("voice") == voice and version.get("recipe") == AUDIO_RECIPE):
+            return document
+        job = {"voice": voice, "use_ai": use_ai and mode == "summary", "reuse": reuse}
+        status = "ready" if version.get("revision") else "queued"
+        document = change_version(key, mode, status=status, job=job, error="", progress=0)
         ACTIVE.add((key, mode))
         WORK.submit(convert, key, mode)
         return document
@@ -273,16 +322,18 @@ def enqueue(key, mode, voice, use_ai):
 def queue_missing(key):
     with LOCK:
         document = load(key)
+        default = preferred_voice()
         available = voices()
-        if available:
-            default = next(iter(available))
-            for mode, version in document["versions"].items():
-                if version.get("revision") and (version.get("voice") != default or version.get("recipe") != AUDIO_RECIPE):
-                    version = empty_version()
-                    document["versions"][mode] = version
-                    store(document)
-                if version["status"] in PHASES | {"imported", "error"}:
-                    document = enqueue(key, mode, default, version.get("use_ai", False))
+        for mode, version in document["versions"].items():
+            job = version.get("job")
+            if job and job["voice"] in available:
+                document = enqueue(key, mode, job["voice"], job["use_ai"], reuse=job["reuse"])
+            elif job:
+                status = "ready" if version.get("revision") else "error"
+                document = change_version(key, mode, job=None, status=status,
+                                          error="La voce in coda non è disponibile. Scegline un’altra.")
+            elif not version.get("revision") and default in available and version["status"] in PHASES | {"imported"}:
+                document = enqueue(key, mode, default, version.get("use_ai", False))
         return document
 
 
@@ -367,7 +418,11 @@ class StudioHandler(BaseHTTPRequestHandler):
     def media(self, key, revision, track_id, download):
         with LOCK:
             document = load(key)
-            selected = next(((mode, value) for mode, value in document["versions"].items() if value.get("revision") == revision), None)
+            selected = next((
+                (mode, value if value.get("revision") == revision else value["history"][revision])
+                for mode, value in document["versions"].items()
+                if value.get("revision") == revision or revision in value.get("history", {})
+            ), None)
             if selected is None:
                 raise FileNotFoundError("Versione dell'audio non trovata.")
             mode, version = selected
@@ -430,14 +485,63 @@ class StudioHandler(BaseHTTPRequestHandler):
             if path == "/api/health":
                 return self.json({
                     "ready": True, "voices": voices(),
-                    "gemini": any(os.environ.get(name) for name in ("GEMINI_API_KEY_PRIMARY", "GEMINI_API_KEY", "GEMINI_API_KEY_BACKUP_1", "GEMINI_API_KEY_BACKUP_2")),
+                    "gemini": bool(google_ai.configured_key()),
                 })
             if path == "/api/documents":
                 return self.json(documents())
+            if path == "/api/google-settings":
+                return self.json({"configured": bool(google_ai.configured_key()), "model": google_ai.ASSISTANT_MODEL})
+            if path == "/api/voices":
+                return self.json(voice_studio.preferences() | {"samples": voice_studio.preview_list(), "voices": voices()})
+            preview = re.fullmatch(r"/voice-preview/([a-z][a-z0-9-]{0,40})\.mp3", path)
+            if preview and any(sample["id"] == preview[1] for sample in voice_studio.preview_list()):
+                return self.send_data(HTTPStatus.OK, (voice_studio.PREVIEWS / (preview[1] + ".mp3")).read_bytes(), "audio/mpeg")
             match = re.fullmatch(rf"/media/({KEY})/([a-f0-9]{{16}})/(\d+)\.mp3", path)
             if match:
                 return self.media(match[1], match[2], int(match[3]), url.query == "download=1")
         if self.command == "POST":
+            if path in {"/api/google-settings", "/api/assistant", "/api/voices", "/api/regenerate"}:
+                body = json.loads(self.read_body(65536))
+                if not isinstance(body, dict):
+                    raise ValueError("Richiesta non valida.")
+                if path == "/api/google-settings":
+                    if "key" not in body:
+                        raise ValueError("Chiave API mancante.")
+                    return self.json(google_ai.save_key(body["key"]))
+                if path == "/api/assistant":
+                    return self.json(google_ai.assistant(body.get("messages")))
+                if path == "/api/voices":
+                    if "voice" in body:
+                        if body["voice"] not in voices():
+                            raise ValueError("La voce scelta non è disponibile.")
+                        voice_studio.save_preferences(voice=body["voice"])
+                    if "paused" in body:
+                        if not isinstance(body["paused"], bool):
+                            raise ValueError("Stato della coda non valido.")
+                        with LOCK:
+                            voice_studio.save_preferences(paused=body["paused"])
+                            if body["paused"]:
+                                RUN_QUEUE.clear()
+                            else:
+                                RUN_QUEUE.set()
+                    return self.json(voice_studio.preferences())
+                voice = preferred_voice()
+                if voice not in voices():
+                    raise ValueError("Seleziona una voce disponibile in Impostazioni voce.")
+                if body.get("all") is True:
+                    selected = documents()
+                elif isinstance(body.get("id"), str) and re.fullmatch(KEY, body["id"]):
+                    selected = [load(body["id"])]
+                else:
+                    raise ValueError("Seleziona un documento.")
+                count = 0
+                with LOCK:
+                    for document in selected:
+                        for mode, version in document["versions"].items():
+                            if version.get("revision") and (document["id"], mode) not in ACTIVE:
+                                updated = enqueue(document["id"], mode, voice, version.get("use_ai", False), reuse=True)
+                                count += int(bool(updated["versions"][mode].get("job")))
+                return self.json({"queued": count}, HTTPStatus.ACCEPTED)
             if path == "/api/import":
                 return self.json(import_folders())
             if path == "/api/upload":
@@ -452,7 +556,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if match[2] == "delete":
                     with LOCK:
                         document = load(match[1])
-                        if any(value["status"] in PHASES for value in document["versions"].values()):
+                        if any((match[1], mode) in ACTIVE for mode in VERSIONS):
                             raise ValueError("Attendi la fine dell'elaborazione.")
                         target = doc_dir(match[1]).resolve(strict=True)
                         if target.parent != DATA or target.name != match[1]:
@@ -463,7 +567,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError("Richiesta non valida.")
                 if match[2] == "convert":
-                    voice = next(iter(voices()), "")
+                    voice = preferred_voice()
                     return self.json(enqueue(match[1], body.get("mode", "full"), voice, body.get("use_ai", False)), HTTPStatus.ACCEPTED)
                 return self.json(update(match[1], body))
         self.json({"error": "Risorsa non trovata."}, HTTPStatus.NOT_FOUND)
@@ -481,6 +585,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         except OSError:
             self.close_connection = True
             self.json({"error": "Errore durante l'accesso ai file locali."}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        except RuntimeError as error:
+            self.json({"error": str(error)}, HTTPStatus.BAD_GATEWAY)
 
     do_GET = handle_request
     do_HEAD = handle_request
@@ -496,6 +602,8 @@ class StudioServer(ThreadingHTTPServer):
 def main():
     port = int(os.environ.get("AUDIO_STUDIO_PORT", "38471"))
     with StudioServer(("127.0.0.1", port), StudioHandler) as server:
+        if voice_studio.preferences()["paused"]:
+            RUN_QUEUE.clear()
         if os.environ.get("AUDIO_STUDIO_IMPORT_ON_START", "1") == "1":
             import_folders(auto=False)
         if os.environ.get("AUDIO_STUDIO_AUTO_CONVERT", "1") == "1":
@@ -505,6 +613,7 @@ def main():
         try:
             server.serve_forever()
         except KeyboardInterrupt:
+            RUN_QUEUE.set()
             WORK.shutdown(wait=False, cancel_futures=True)
 
 

@@ -51,6 +51,10 @@
       <img class="hero-mark" src="/icon.svg" width="128" height="128" alt="">
     </section>
     <p id="feedback" aria-live="polite" hidden></p>
+    <nav class="studio-tools" aria-label="Strumenti di studio">
+      <button id="open-assistant" class="button primary" type="button">Assistente AI</button>
+      <button id="open-voices" class="button" type="button">Impostazioni voce</button>
+    </nav>
     <section id="library" aria-labelledby="library-title">
       <div class="library-head">
         <div>
@@ -124,6 +128,53 @@
       <div class="dialog-actions">
         <button id="edit-cancel" type="button" class="button">Annulla</button>
         <button class="button primary">Salva</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="voice-settings" class="studio-dialog" aria-labelledby="voice-heading">
+    <div class="dialog-heading">
+      <h2 id="voice-heading">Impostazioni voce</h2>
+      <form method="dialog"><button class="button" aria-label="Chiudi impostazioni voce">Chiudi</button></form>
+    </div>
+    <p id="voice-feedback" class="muted" role="status"></p>
+    <form id="voice-form" hidden>
+      <label for="preferred-voice">Voce preferita</label>
+      <select id="preferred-voice" required></select>
+      <p class="muted" id="voice-note"></p>
+      <div class="card-actions">
+        <button class="button primary">Salva voce</button>
+        <button class="button" id="pause-queue" type="button" hidden>Pausa coda</button>
+        <button class="button" id="regenerate-library" type="button" hidden>Rigenera tutta la biblioteca</button>
+      </div>
+    </form>
+    <div id="voice-previews" class="voice-previews"></div>
+  </dialog>
+  <dialog id="assistant" class="studio-dialog" aria-labelledby="assistant-heading">
+    <div class="dialog-heading">
+      <h2 id="assistant-heading">Assistente AI</h2>
+      <form method="dialog"><button class="button" aria-label="Chiudi assistente">Chiudi</button></form>
+    </div>
+    <details id="google-panel" class="google-panel">
+      <summary>Chiave API Google</summary>
+      <p class="muted">Per usare il piano gratuito, crea una chiave in un progetto senza fatturazione attiva.</p>
+      <p><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Apri Google AI Studio</a></p>
+      <form id="google-form">
+        <label for="google-key">Incolla la chiave API</label>
+        <input id="google-key" type="password" maxlength="128" autocomplete="off" spellcheck="false" required>
+        <div class="card-actions">
+          <button class="button primary">Salva chiave</button>
+          <button class="button" id="remove-google" type="button" hidden>Rimuovi chiave</button>
+        </div>
+      </form>
+    </details>
+    <p id="assistant-feedback" class="muted" role="status"></p>
+    <div id="assistant-conversation" class="conversation" role="log" aria-live="polite" aria-label="Conversazione" hidden></div>
+    <form id="assistant-form">
+      <label for="assistant-question">La tua domanda</label>
+      <textarea id="assistant-question" rows="3" maxlength="4000" required placeholder="Chiedi un chiarimento, un esempio o un quiz…"></textarea>
+      <div class="card-actions">
+        <button id="ask-assistant" class="button primary" disabled>Chiedi</button>
+        <button id="clear-assistant" class="button" type="button" hidden>Nuova chat</button>
       </div>
     </form>
   </dialog>

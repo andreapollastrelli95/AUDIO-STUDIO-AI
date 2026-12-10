@@ -1,18 +1,19 @@
 from base64 import b64encode
 from collections import Counter
-from functools import lru_cache
 import json
 import os
 from pathlib import Path
 import posixpath
 import re
 import subprocess
-from threading import Lock, local
+from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-import wave
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
+
+import google_ai
+from voice_studio import available_voices as voices, render_neural as render
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / ".runtime"
@@ -20,26 +21,7 @@ W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-PIPER_MODEL = "it_IT-riccardo-x_low"
 PDF_LOCK = Lock()
-VOICE_LOCK = Lock()
-WINDOWS_VOICE = local()
-
-
-def voices():
-    available = {}
-    if os.name == "nt":
-        import winreg
-
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens\MSTTS_V110_itIT_CosimoM"):
-                available["cosimo"] = "Cosimo"
-        except FileNotFoundError:
-            pass
-    model = RUNTIME / "voices" / f"{PIPER_MODEL}.onnx"
-    if model.is_file() and model.with_suffix(".onnx.json").is_file():
-        available["riccardo"] = "Riccardo"
-    return available
 
 
 def section(title, text, image=None):
@@ -339,10 +321,10 @@ def split_text(text, limit):
 def summarize(item, cache, output):
     if cache.exists():
         return cache.read_text(encoding="utf-8")
-    keys = list(dict.fromkeys(value for name in (
+    keys = [google_ai.configured_key()] if google_ai.KEY_PATH.is_file() else list(dict.fromkeys(value for name in (
         "GEMINI_API_KEY_PRIMARY", "GEMINI_API_KEY", "GEMINI_API_KEY_BACKUP_1", "GEMINI_API_KEY_BACKUP_2",
     ) if (value := os.environ.get(name))))
-    if not keys:
+    if not any(keys):
         raise RuntimeError("Per la sintesi configura una chiave Gemini oppure scegli la lettura integrale.")
     model = os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest")
     if not re.fullmatch(r"[a-zA-Z0-9._-]+", model):
@@ -510,29 +492,6 @@ def normalize(text):
     return re.sub(r"(?<=\w)-\n(?=\w)", "", text)
 
 
-@lru_cache(maxsize=1)
-def voice_engine():
-    try:
-        try:
-            from piper_tts import PiperVoice
-            from piper_tts.config import PiperConfig
-        except ImportError:
-            from piper import PiperVoice
-            from piper.config import PiperConfig
-        import onnxruntime
-    except ImportError as error:
-        raise RuntimeError("Installa il motore vocale Piper per generare gli MP3.") from error
-    path = RUNTIME / "voices" / f"{PIPER_MODEL}.onnx"
-    config = json.loads(path.with_suffix(".onnx.json").read_text(encoding="utf-8"))
-    options = onnxruntime.SessionOptions()
-    options.intra_op_num_threads = 1
-    options.inter_op_num_threads = 1
-    return PiperVoice(
-        config=PiperConfig.from_dict(config),
-        session=onnxruntime.InferenceSession(str(path), sess_options=options, providers=["CPUExecutionProvider"]),
-    )
-
-
 def ffmpeg(arguments, folder):
     try:
         import imageio_ffmpeg
@@ -545,54 +504,6 @@ def ffmpeg(arguments, folder):
     )
     if result.returncode:
         raise RuntimeError("FFmpeg non è riuscito a creare l’audio.")
-
-
-def windows_wave(text, output):
-    process = getattr(WINDOWS_VOICE, "process", None)
-    if process is None or process.poll() is not None:
-        program = (ROOT / "windows_voice.ps1").read_text(encoding="utf-8-sig")
-        process = subprocess.Popen(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", program],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        WINDOWS_VOICE.process = process
-    process.stdin.write(json.dumps({"text": text, "wav": str(output)}, ensure_ascii=False) + "\n")
-    process.stdin.flush()
-    reply = process.stdout.readline()
-    if not reply:
-        raise RuntimeError("La voce maschile di Windows non è disponibile.")
-    result = json.loads(reply)
-    if not result.get("ready"):
-        raise RuntimeError(result.get("error") or "La voce maschile di Windows non ha prodotto audio.")
-
-
-def render(text, key, output):
-    wav = output.with_suffix(".wav")
-    temporary = output.with_name(output.stem + "-incomplete.mp3")
-    try:
-        narration = normalize(text)
-        if key == "cosimo":
-            windows_wave(narration, wav)
-        else:
-            with VOICE_LOCK:
-                engine = voice_engine()
-            with wave.open(str(wav), "wb") as stream:
-                stream.setframerate(engine.config.sample_rate)
-                stream.setsampwidth(2)
-                stream.setnchannels(1)
-                for fragment in split_text(narration, 1500):
-                    engine.synthesize_wav(fragment, stream, set_wav_format=False)
-        with wave.open(str(wav), "rb") as stream:
-            duration = stream.getnframes() / stream.getframerate()
-        if duration == 0:
-            raise RuntimeError("Il motore vocale non ha prodotto audio.")
-        ffmpeg(["-i", wav.name, "-codec:a", "libmp3lame", "-b:a", "48k", "-ac", "1", temporary.name], output.parent)
-        temporary.replace(output)
-        return duration
-    finally:
-        wav.unlink(missing_ok=True)
-        temporary.unlink(missing_ok=True)
 
 
 def join_audio(folder, tracks):

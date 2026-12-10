@@ -1,5 +1,12 @@
 # Modifiche
 
+## Voci neurali e assistente Gemini
+
+- Giuseppe Neural con ritmo da audiolibro per le nuove conversioni, cinque provini e scelta della voce preferita.
+- Lettura delle citazioni giuridiche e dei numeri romani nelle intestazioni.
+- Rigenerazione dal testo preparato, con coda, pausa e ripresa, conservazione dell’MP3 in uso e dei progressi di ascolto.
+- Assistente AI con chiave Google personale su PC e iPhone.
+
 ## Lettore su iPhone
 
 - Pubblicazione del codice su GitHub e del lettore su GitHub Pages.

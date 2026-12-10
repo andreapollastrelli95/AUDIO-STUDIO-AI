@@ -1,5 +1,11 @@
 # Collaudo
 
+## Voci neurali
+
+- Prima delle modifiche sono passati i quattro test locali già presenti. Dopo il cambio di motore sono stati verificati importazione, estrazione, generazione con Giuseppe e riproduzione in Edge, compreso il salvataggio offline.
+- I provini sullo stesso testo giuridico durano da 51 a 60 secondi. I cinque provini a 96 kbps mono usano Giuseppe con ritmo narrativo, Diego, Orus, Nicola e Giuseppe con ritmo originale.
+- I 106 file completi precedenti sono conservati. La sostituzione è in attesa della scelta della voce dopo l’ascolto dei provini.
+
 ## GitHub Pages e iPhone
 
 - Il sito GitHub Pages è raggiungibile in HTTPS. Il repository pubblico contiene uno snapshot del codice con indirizzo GitHub noreply. La cronologia precedente è conservata nel repository locale.
