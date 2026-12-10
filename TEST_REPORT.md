@@ -4,6 +4,10 @@
 
 - Prima delle modifiche sono passati i quattro test locali già presenti. Dopo il cambio di motore sono stati verificati importazione, estrazione, generazione con Giuseppe e riproduzione in Edge, compreso il salvataggio offline.
 - I provini sullo stesso testo giuridico durano da 51 a 60 secondi. I cinque provini a 96 kbps mono usano Giuseppe con ritmo narrativo, Diego, Orus, Nicola e Giuseppe con ritmo originale.
+- La lista dinamica di Microsoft ha restituito Giuseppe e Diego come voci maschili italiane. Kokoro è stato eseguito in locale. Azure Speech prevede una quota neurale gratuita F0 e richiede una risorsa Azure. [Prezzi Azure Speech](https://azure.microsoft.com/en-us/pricing/details/speech/)
+- Il test mirato di rigenerazione ha verificato il riuso della narrazione preparata e la conservazione di revisione, voce, riproduzione e posizione dopo un errore del sintetizzatore.
+- La domanda sintetica nell’assistente locale ha ricevuto una risposta da Gemini. Il sito ha rifiutato la chiave fittizia e mostra come aggiungere la propria chiave. Le API cloud richiedono il codice della biblioteca.
+- In WebKit con profilo iPhone 13 sono stati collaudati i controlli dell’assistente, le cinque anteprime e la riproduzione degli MP3 del Ripasso generale, con il PC escluso.
 - I 106 file completi precedenti sono conservati. La sostituzione è in attesa della scelta della voce dopo l’ascolto dei provini.
 
 ## GitHub Pages e iPhone
