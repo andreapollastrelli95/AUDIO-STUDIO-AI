@@ -167,11 +167,11 @@ function audioActions(doc, mode, id, title) {
 }
 
 function canPlay(doc, mode, track = 0) {
-  return isOrus(versionFor(doc, mode)) && (online || Boolean(offline[mediaUrl(doc, mode, track)]));
+  return hasAudio(versionFor(doc, mode)) && (online || Boolean(offline[mediaUrl(doc, mode, track)]));
 }
 
-function isOrus(version) {
-  return Boolean(version.revision && version.voice === "orus");
+function hasAudio(version) {
+  return Boolean(version.revision);
 }
 
 async function remove(doc) {
@@ -206,7 +206,7 @@ function versionDetails(doc, mode) {
   const section = node("section", "", "audio-version");
   section.append(node("h3", label));
   const actions = node("div", "", "card-actions");
-  if (isOrus(version)) {
+  if (hasAudio(version)) {
     actions.append(audioActions(doc, mode, 0, doc.title));
     const position = bestPosition(doc, mode);
     if (position?.time > 0) {
@@ -231,7 +231,7 @@ function versionDetails(doc, mode) {
   }
   if (version.error) section.append(node("p", version.error, "error"));
   if (version.warning) section.append(node("p", version.warning, "muted"));
-  for (const track of isOrus(version) ? version.tracks : []) {
+  for (const track of hasAudio(version) ? version.tracks : []) {
     const item = node("div", "", "track");
     const controls = node("div", "", "track-buttons");
     controls.append(button("Ascolta", () => play(doc, mode, track.id), false, !canPlay(doc, mode, track.id)));
@@ -266,9 +266,7 @@ function makeCard(doc) {
     );
     action.append(start, node(
       "small",
-      isOrus(version) ? duration(version.duration) + " · Orus" :
-        isPending(version) ? "Orus in preparazione" :
-          version.revision ? "Da rigenerare con Orus" : stage[version.status],
+      hasAudio(version) ? duration(version.duration) + " · MP3" : stage[version.status],
       version.status === "error" ? "error" : "muted",
     ));
     playActions.append(action);
@@ -289,7 +287,7 @@ function makeCard(doc) {
     const pending = Object.keys(versionLabels).some((mode) => isPending(versionFor(doc, mode)));
     actions.append(button("Modifica", () => showEditor(doc)));
     if (Object.keys(versionLabels).some((mode) => versionFor(doc, mode).revision)) {
-      actions.append(button("Rigenera audio con Orus", () => regenerate({ id: doc.id }), false, pending));
+      actions.append(button("Rigenera audio", () => regenerate({ id: doc.id }), false, pending));
     }
     actions.append(button("Elimina", () => remove(doc), false, pending));
     body.append(actions);
@@ -314,26 +312,143 @@ async function regenerate(target) {
 let voicePreferences = null;
 const voiceDialog = get("voice-settings");
 const voiceFeedback = get("voice-feedback");
+const cloudVoiceForm = get("cloud-voice-form");
+
+function showCloudVoiceChoice(settings) {
+  const select = get("cloud-voice");
+  const prompt = node("option", "Scegli dopo aver ascoltato le anteprime");
+  prompt.value = "";
+  select.replaceChildren(prompt);
+  for (const sample of settings.samples || []) {
+    const option = node("option", sample.label + (sample.generation ? "" : " · Solo anteprima"));
+    option.value = sample.id;
+    select.append(option);
+  }
+  select.value = settings.saved ? settings.voice : "";
+  cloudVoiceForm.hidden = select.options.length <= 1;
+}
+
+cloudVoiceForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  event.submitter.disabled = true;
+  try {
+    const choice = get("cloud-voice").value;
+    await api("/api/voices", { voice: choice });
+    const sample = voicePreferences.samples.find((row) => row.id === choice);
+    voiceFeedback.textContent = sample?.generation
+      ? "Voce salvata. Gli MP3 già presenti restano disponibili."
+      : "Preferenza salvata. Questa voce è disponibile per il confronto.";
+  } catch (error) {
+    voiceFeedback.textContent = error.message;
+  } finally {
+    event.submitter.disabled = false;
+  }
+});
+
 function updateVoiceNote() {
   const versions = documents.flatMap((doc) => Object.values(doc.versions)).filter((version) => version.revision);
-  const matching = versions.filter(isOrus).length;
-  const instructions = matching < versions.length && cloud
-    ? " Sul PC, avvia Aggiorna audio iPhone per rigenerare e pubblicare gli MP3." : "";
-  get("voice-note").textContent = `Voce: Orus · Google Gemini. ${matching} di ${versions.length} versioni audio disponibili.` + instructions;
+  get("voice-note").textContent = `${versions.length} MP3 disponibili. Ascolta lo stesso brano con le diverse voci.`;
 }
 
 get("open-voices").addEventListener("click", async () => {
   updateVoiceNote();
   voiceFeedback.textContent = "";
+  cloudVoiceForm.hidden = true;
   voiceDialog.showModal();
-  if (cloud) return;
   try {
     voicePreferences = await api("/api/voices");
-    get("pause-queue").hidden = false;
+    if (!voiceDialog.open) return;
+    if (cloud) showCloudVoiceChoice(voicePreferences);
+    get("pause-queue").hidden = Boolean(cloud);
     get("pause-queue").textContent = voicePreferences.paused ? "Riprendi coda" : "Pausa coda";
-    get("regenerate-library").hidden = false;
+    get("regenerate-library").hidden = Boolean(cloud);
+    const previews = get("voice-previews");
+    for (const sample of voicePreferences.samples || []) {
+      if (!sample.url) continue;
+      const card = node("section", "", "voice-preview");
+      const preview = node("audio");
+      preview.src = sample.url;
+      preview.preload = "none";
+      preview.controls = true;
+      preview.setAttribute("aria-label", sample.label);
+      preview.addEventListener("play", () => {
+        audio.pause();
+        previews.querySelectorAll("audio").forEach((other) => { if (other !== preview) other.pause(); });
+      });
+      card.append(node("strong", sample.label + " · " + duration(sample.seconds)), preview);
+      previews.append(card);
+    }
+    if (!previews.hasChildNodes()) voiceFeedback.textContent = "Le anteprime saranno disponibili dopo la pubblicazione.";
   } catch (error) {
     voiceFeedback.textContent = error.message;
+  }
+});
+
+voiceDialog.addEventListener("close", () => get("voice-previews").replaceChildren());
+
+const onlineUpload = get("online-upload");
+const onlineFile = get("online-file");
+let latestJobs = "";
+let loadingQueue = false;
+let uploadingOnline = false;
+
+async function updateOnlineQueue() {
+  if (!cloud || loadingQueue) return;
+  loadingQueue = true;
+  try {
+    const result = await api("/api/jobs");
+    onlineUpload.hidden = !result.enabled;
+    const jobs = JSON.stringify(result.jobs);
+    if (jobs === latestJobs) return;
+    latestJobs = jobs;
+    get("online-queue").hidden = !result.jobs.length;
+    const list = get("online-jobs");
+    list.replaceChildren();
+    const labels = {
+      queued: "In coda", processing: "In elaborazione", waiting: "In attesa",
+      error: "Da riprovare", ready: "Ascoltabile",
+    };
+    for (const job of result.jobs) {
+      const item = node("li");
+      item.append(node("strong", job.name), node("p",
+        [labels[job.state], job.progress + "%", job.detail].filter(Boolean).join(" · "), "muted"));
+      if (job.state === "error") item.append(button("Riprova", async () => {
+        await api("/api/jobs", { action: "retry", id: job.id });
+        await updateOnlineQueue();
+      }));
+      list.append(item);
+    }
+    if (result.jobs.some((job) => job.state === "ready")) await refresh(true);
+  } catch {
+    // The library can still be opened when the conversion queue is unavailable.
+  } finally {
+    loadingQueue = false;
+  }
+}
+
+onlineUpload.addEventListener("click", () => onlineFile.click());
+onlineFile.addEventListener("change", async () => {
+  const file = onlineFile.files[0];
+  if (!file || uploadingOnline) return;
+  uploadingOnline = true;
+  onlineUpload.disabled = true;
+  try {
+    report("Caricamento nell’archivio privato…");
+    const target = await api("/api/jobs", { action: "upload", name: file.name, bytes: file.size });
+    const url = new URL(target.url);
+    if (url.origin !== new URL(window.AudioStudioCloudEndpoint).origin ||
+        !url.pathname.startsWith("/storage/v1/object/upload/sign/")) throw new Error("Destinazione non valida.");
+    const result = await fetch(url, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file });
+    if (!result.ok) throw new Error("Caricamento del documento non riuscito.");
+    await api("/api/jobs", { action: "submit", id: target.id });
+    report("Documento in coda. La generazione prosegue anche se chiudi Safari.");
+    await updateOnlineQueue();
+  } catch (error) {
+    report(error.message || "Caricamento non riuscito.", true);
+  } finally {
+    uploadingOnline = false;
+    onlineUpload.disabled = false;
+    onlineFile.value = "";
   }
 });
 
@@ -545,7 +660,7 @@ function draw() {
     ...Object.keys(versionLabels).flatMap((mode) => versionFor(doc, mode).tracks.map((track) => track.title)),
   ].some((value) => value?.toLocaleLowerCase("it").includes(search)));
   const total = documents.length;
-  const ready = documents.filter((doc) => Object.keys(versionLabels).every((mode) => isOrus(versionFor(doc, mode)))).length;
+  const ready = documents.filter((doc) => Object.keys(versionLabels).every((mode) => hasAudio(versionFor(doc, mode)))).length;
   if (voiceDialog.open) updateVoiceNote();
   const offlineBytes = Object.values(offline).reduce((sum, size) => sum + size, 0);
   get("counts").textContent = [
@@ -613,7 +728,7 @@ function savePosition(send = false) {
 }
 
 async function play(doc, mode, id, seconds = 0) {
-  if (!canPlay(doc, mode, id)) throw new Error("Questa versione con Orus non è ancora disponibile.");
+  if (!canPlay(doc, mode, id)) throw new Error("Questa versione audio non è ancora disponibile.");
   const version = versionFor(doc, mode);
   const track = version.tracks.find((item) => item.id === id);
   if (id !== 0 && !track) return;
@@ -820,7 +935,9 @@ if ("mediaSession" in navigator) {
 }
 if (cloud) {
   get("upload-zone").hidden = true;
-  cloud.bind(() => refresh(true));
+  cloud.bind(() => { refresh(true); updateOnlineQueue(); });
+  updateOnlineQueue();
+  setInterval(updateOnlineQueue, 15000);
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 api("/api/health").then((value) => { health = value; }).catch(() => {});

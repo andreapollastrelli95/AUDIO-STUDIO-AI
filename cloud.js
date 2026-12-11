@@ -57,7 +57,7 @@
       const media = {};
       for (const doc of result.documents) {
         for (const version of Object.values(doc.versions)) {
-          if (version.voice !== "orus") continue;
+          if (!version.revision || !version.cloud_path) continue;
           const url = result.urls[version.cloud_path];
           const origin = new URL(window.AudioStudioCloudEndpoint).origin;
           if (!url || new URL(url).origin !== origin) throw new Error("Un audio non è disponibile.");
@@ -92,7 +92,6 @@
     scope: base.pathname,
     mediaUrl: (doc, revision, track) => streamPath(doc, revision, track),
     playback(version, track) {
-      if (version.voice !== "orus") return null;
       const url = snapshot?.urls[version.cloud_path];
       if (!url) return null;
       if (!track) return { url };
@@ -106,7 +105,7 @@
     async api(path, body) {
       if (path === "/api/documents") return catalog();
       if (path === "/api/health") return Promise.resolve({ ready: true, voices: {}, gemini: false });
-      if (["/api/google-settings", "/api/assistant", "/api/voices", "/api/gemini-speech"].includes(path)) {
+      if (["/api/google-settings", "/api/assistant", "/api/voices", "/api/gemini-speech", "/api/jobs"].includes(path)) {
         if (!key || invalidKey) throw new Error("Apri la biblioteca con il tuo codice personale.");
         const response = await fetch(window.AudioStudioCloudEndpoint + path.slice(4), {
           method: "POST",

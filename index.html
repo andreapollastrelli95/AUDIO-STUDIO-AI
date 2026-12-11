@@ -56,7 +56,13 @@
     <nav class="studio-tools" aria-label="Strumenti di studio">
       <button id="open-assistant" class="button primary" type="button">Assistente AI</button>
       <button id="open-voices" class="button" type="button">Impostazioni voce</button>
+      <button id="online-upload" class="button" type="button" hidden>Carica e genera MP3</button>
     </nav>
+    <input id="online-file" type="file" accept=".docx,.pdf,.pptx,.txt,.png,.jpg,.jpeg,.webp" hidden>
+    <section id="online-queue" aria-labelledby="online-queue-title" hidden>
+      <h2 id="online-queue-title">Coda MP3</h2>
+      <ul id="online-jobs"></ul>
+    </section>
     <section id="library" aria-labelledby="library-title">
       <div class="library-head">
         <div>
@@ -140,9 +146,15 @@
     </div>
     <p id="voice-feedback" class="muted" role="status"></p>
     <p class="muted" id="voice-note"></p>
+    <form id="cloud-voice-form" hidden>
+      <label for="cloud-voice">Voce preferita</label>
+      <select id="cloud-voice" required></select>
+      <div class="card-actions"><button class="button primary">Salva preferenza</button></div>
+    </form>
+    <div id="voice-previews" class="voice-previews"></div>
     <div class="card-actions">
       <button class="button" id="pause-queue" type="button" hidden>Pausa coda</button>
-      <button class="button" id="regenerate-library" type="button" hidden>Rigenera tutta la biblioteca con Orus</button>
+      <button class="button" id="regenerate-library" type="button" hidden>Rigenera tutta la biblioteca</button>
     </div>
   </dialog>
   <dialog id="assistant" class="studio-dialog" aria-labelledby="assistant-heading">
