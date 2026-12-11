@@ -910,6 +910,13 @@ function savePosition(send = false) {
 async function play(doc, mode, id, seconds = 0) {
   if (!canPlay(doc, mode, id)) throw new Error("Questa versione audio non è ancora disponibile.");
   const version = versionFor(doc, mode);
+  if (doc.lesson && playing?.doc.id === doc.id && playing.doc.versions.full.revision === version.revision
+      && !audio.error && audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
+    seekTo(seconds);
+    await audio.play();
+    store("asl-current", doc.id);
+    return;
+  }
   const track = version.tracks.find((item) => item.id === id);
   if (id !== 0 && !track) return;
   const path = mediaUrl(doc, mode, id);
