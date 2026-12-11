@@ -23,6 +23,8 @@ let blobUrl = "";
 let editing = null;
 let lastSaved = 0;
 let uploadDepth = 0;
+let refreshingOffline = false;
+let offlineRetryAt = 0;
 
 function readStored(name, fallback) {
   try {
@@ -131,12 +133,58 @@ async function refresh(force = false) {
     setOnline(true);
     store("documents", documents);
     if (hasChanged || force) draw();
+    if (cloud) refreshOfflineRevisions();
   } catch {
     if (online || force) {
       documents = readStored("documents", []);
       setOnline(false);
       draw();
     }
+  }
+}
+
+async function refreshOfflineRevisions() {
+  if (refreshingOffline || offlineRetryAt > Date.now() || !("caches" in window)) return;
+  const docs = new Map(documents.map((doc) => [doc.id, doc]));
+  const copies = Object.keys(offline).flatMap((path) => {
+    const match = /\/cloud-audio\/([a-f0-9]{64})\/([a-f0-9]{16})\/(\d+)\.mp3$/.exec(path);
+    if (!match) return [];
+    const doc = docs.get(match[1]);
+    if (!doc) return [];
+    const modes = Object.entries(doc.versions);
+    const same = modes.some(([, version]) => version.revision === match[2]);
+    if (same) return [];
+    const changed = modes.find(([, version]) => version.previous_revision === match[2]);
+    if (!changed) return [];
+    const [mode, version] = changed;
+    const track = Number(match[3]);
+    if (track && !version.tracks.some((entry) => entry.id === track)) return [];
+    return [{ path, next: mediaUrl(doc, mode, track) }];
+  });
+  if (!copies.length) return;
+  refreshingOffline = true;
+  try {
+    const cache = await caches.open(offlineCache);
+    for (const { path, next } of copies) {
+      if (!online || !offline[path]) continue;
+      if (!offline[next]) {
+        const response = await fetch(next);
+        const size = Number(response.headers.get("Content-Length"));
+        if (!response.ok || !response.headers.get("Content-Type")?.startsWith("audio/mpeg") || size <= 0) {
+          throw new Error("La nuova copia offline non è disponibile.");
+        }
+        await cache.put(next, response);
+        offline[next] = size;
+      }
+      await cache.delete(path);
+      delete offline[path];
+      store("offline", offline);
+    }
+    draw();
+  } catch {
+    offlineRetryAt = Date.now() + 30000;
+  } finally {
+    refreshingOffline = false;
   }
 }
 
@@ -300,11 +348,12 @@ function makeCard(doc) {
 
 async function regenerate(target) {
   const settings = await api("/api/voices");
-  if (!settings.voices.orus) throw new Error("Configura la chiave Gemini in Assistente AI per usare Orus.");
+  const voice = settings.voices[settings.voice];
+  if (!voice) throw new Error("Configura una voce disponibile nelle impostazioni.");
   const action = target.all ? "Rigenerare tutta la biblioteca" : "Rigenerare l’integrale e la sintesi di questo documento";
-  if (!window.confirm(action + " con Orus?")) return;
+  if (!window.confirm(action + " con " + voice + "?")) return;
   const result = await api("/api/regenerate", target);
-  report(result.queued ? result.queued + " versioni aggiunte alla coda." : "Gli audio disponibili usano già Orus o sono in coda.");
+  report(result.queued ? result.queued + " versioni aggiunte alla coda." : "Gli audio disponibili usano già la voce scelta o sono in coda.");
   await refresh();
   return result;
 }
