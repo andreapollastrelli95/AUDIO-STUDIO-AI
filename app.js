@@ -215,7 +215,15 @@ function audioActions(doc, mode, id, title) {
 }
 
 function canPlay(doc, mode, track = 0) {
-  return hasAudio(versionFor(doc, mode)) && (online || Boolean(offline[mediaUrl(doc, mode, track)]));
+  return hasAudio(versionFor(doc, mode)) && (online || Boolean(offline[cachedMediaPath(doc, mode, track)]));
+}
+
+function cachedMediaPath(doc, mode, track) {
+  const active = mediaUrl(doc, mode, track);
+  const previous = versionFor(doc, mode).previous_revision;
+  if (!cloud || !previous || offline[active]) return active;
+  const backup = cloud.mediaUrl(doc.id, previous, track);
+  return offline[backup] ? backup : active;
 }
 
 function hasAudio(version) {
@@ -787,8 +795,9 @@ async function play(doc, mode, id, seconds = 0) {
     URL.revokeObjectURL(blobUrl);
     blobUrl = "";
   }
-  const offlineCopy = !online && offline[path] && "caches" in window
-    ? await (await caches.open(offlineCache)).match(path) : null;
+  const savedPath = cachedMediaPath(doc, mode, id);
+  const offlineCopy = !online && offline[savedPath] && "caches" in window
+    ? await (await caches.open(offlineCache)).match(savedPath) : null;
   if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
   if (offlineCopy) blobUrl = URL.createObjectURL(await offlineCopy.blob());
   const remote = blobUrl ? null : cloud?.playback(version, track);
