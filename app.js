@@ -7,8 +7,9 @@ const stage = {
 };
 const categories = [
   [".docx", "Guide Word"], [".pdf", "MAPPE MENTALI"], [".pptx", "SLIDE PowerPoint"],
-  ["review", "RIPASSO GENERALE"], ["asl", "ASL"], ["other", "Altri documenti"],
+  ["review", "RIPASSO GENERALE"], ["asl", "ASL"], ["residual", "RESIDUALI"], ["other", "Altri documenti"],
 ];
+const specialCollections = ["review", "asl", "residual"];
 const aslParts = {
   sanitario: "I – Diritto sanitario", economico: "II – Area economico-finanziaria",
   acquisti: "III – Area acquisti", trasversale: "IV – Preparazione trasversale",
@@ -34,6 +35,7 @@ let refreshingOffline = false;
 let offlineRetryAt = 0;
 let aslFilter = "all";
 let aslQueue = [];
+let residualSubject = "ASMEL";
 
 function readStored(name, fallback) {
   try {
@@ -100,7 +102,7 @@ function mediaUrl(doc, mode, track) {
 }
 
 function downloadUrl(doc, mode, track) {
-  const filename = doc.lesson?.filename;
+  const filename = doc.lesson?.filename || doc.recording?.filename;
   return (filename && cloud?.downloadUrl(versionFor(doc, mode), filename)) || mediaUrl(doc, mode, track) + "?download=1";
 }
 
@@ -108,7 +110,7 @@ function downloadLink(doc, mode, track, title) {
   const link = node("a", "Scarica", "button");
   link.href = downloadUrl(doc, mode, track);
   link.referrerPolicy = "no-referrer";
-  link.download = doc.lesson?.filename || title + " - " + versionLabels[mode] + ".mp3";
+  link.download = doc.lesson?.filename || doc.recording?.filename || title + " - " + versionLabels[mode] + ".mp3";
   return link;
 }
 
@@ -129,7 +131,7 @@ async function api(path, body, raw = false, name = "") {
 }
 
 function filterMatches(doc, category) {
-  if (["review", "asl"].includes(doc.collection) || ["review", "asl"].includes(category)) return doc.collection === category;
+  if (specialCollections.includes(doc.collection) || specialCollections.includes(category)) return doc.collection === category;
   if (category === "other") return !categories.some(([extension]) => extension === doc.extension);
   return category === doc.extension;
 }
@@ -830,12 +832,93 @@ function makeAslCourse(search) {
   return course;
 }
 
+function updateResidualProgress() {
+  for (const card of get("documents").querySelectorAll("[data-recording-id]")) {
+    const doc = documents.find((item) => item.id === card.dataset.recordingId);
+    if (!doc) continue;
+    const current = playing?.doc.id === doc.id;
+    const position = current ? playbackPosition() : bestPosition(doc, "full")?.time || 0;
+    const label = current && !audio.paused ? "Pausa" : "Ascolta";
+    const playButton = card.querySelector(".residual-play");
+    if (playButton.textContent !== label) playButton.textContent = label;
+    playButton.setAttribute("aria-label", label + " " + doc.title.toLocaleLowerCase("it"));
+    card.querySelector("progress").value = position;
+    const status = card.querySelector(".residual-time");
+    const time = duration(position) + " / " + duration(doc.versions.full.duration);
+    if (status.textContent !== time) status.textContent = time;
+  }
+}
+
+function makeResidualCard(doc) {
+  const card = node("article", "", "document residual-card");
+  card.dataset.recordingId = doc.id;
+  const info = node("div", "", "residual-info");
+  const icon = node("span", { INTEGRALE: "▤", SINTESI: "≡", MAPPA_MENTALE: "⌘" }[doc.recording.mode], "file-glyph");
+  icon.setAttribute("aria-hidden", "true");
+  const title = node("div");
+  const progress = node("progress");
+  progress.max = doc.versions.full.duration;
+  progress.setAttribute("aria-label", "Avanzamento " + doc.title.toLocaleLowerCase("it"));
+  title.append(node("h4", doc.title, "doc-title"), node("span", "", "doc-info residual-time"), progress);
+  info.append(icon, title);
+  const actions = node("div", "", "asl-actions");
+  const playButton = button("Ascolta", () => {
+    if (playing?.doc.id === doc.id && !audio.paused) return audio.pause();
+    const saved = bestPosition(doc, "full")?.time || 0;
+    return play(doc, "full", 0, saved >= doc.versions.full.duration - 1 ? 0 : saved);
+  }, true, !canPlay(doc, "full"));
+  playButton.classList.add("residual-play");
+  actions.append(playButton, audioActions(doc, "full", 0, doc.title));
+  card.append(info, actions);
+  if (doc.recording.markers.length) {
+    const index = node("details", "", "residual-index");
+    index.open = openDocuments.has(doc.id);
+    index.addEventListener("toggle", () => {
+      if (index.open) openDocuments.add(doc.id);
+      else openDocuments.delete(doc.id);
+    });
+    const markers = node("ol");
+    for (const marker of doc.recording.markers) {
+      const row = node("li");
+      const jump = button(duration(marker.time) + " · " + marker.title,
+        () => play(doc, "full", 0, marker.time), false, !canPlay(doc, "full"));
+      row.append(jump);
+      markers.append(row);
+    }
+    index.append(node("summary", doc.recording.mode === "INTEGRALE" ? "Vai a un capitolo" : "Vai a una mappa"), markers);
+    card.append(index);
+  }
+  return card;
+}
+
+function makeResidualSection(search) {
+  const container = node("section", "", "residual-section");
+  container.setAttribute("aria-label", "Materie residuali");
+  const tabs = node("div", "", "filters residual-tabs");
+  tabs.setAttribute("aria-label", "Materie residuali");
+  for (const subject of ["ASMEL", "ASFP", "TRASVERSALE"]) {
+    const choice = button(subject, () => { residualSubject = subject; draw(); });
+    choice.setAttribute("aria-pressed", String(subject === residualSubject));
+    choice.dataset.subject = subject;
+    tabs.append(choice);
+  }
+  const group = node("section", "", "residual-group");
+  group.dataset.subject = residualSubject;
+  group.setAttribute("aria-label", residualSubject);
+  const records = documents.filter((doc) => doc.collection === "residual" && doc.subject === residualSubject
+    && (doc.title + " " + doc.subject).toLocaleLowerCase("it").includes(search));
+  records.sort((a, b) => a.order - b.order);
+  group.append(...(records.length ? records.map(makeResidualCard) : [node("p", "Nessuna registrazione corrisponde alla ricerca.", "empty")]));
+  container.append(tabs, group);
+  return container;
+}
+
 function draw() {
   const search = get("search").value.trim().toLocaleLowerCase("it");
   const populated = categories.filter(([value]) => documents.some((doc) => filterMatches(doc, value)));
   const filters = populated.length ? populated : categories.slice(0, 3);
   if (!filters.some(([value]) => value === filter)) filter = filters[0][0];
-  const library = documents.filter((doc) => doc.collection !== "asl");
+  const library = documents.filter((doc) => doc.collection !== "asl" && doc.collection !== "residual");
   const total = library.length;
   const ready = library.filter((doc) => Object.keys(versionLabels).every((mode) => hasAudio(versionFor(doc, mode)))).length;
   if (voiceDialog.open) updateVoiceNote();
@@ -853,6 +936,11 @@ function draw() {
   if (filter === "asl") {
     get("documents").replaceChildren(makeAslCourse(search));
     updateAslProgress();
+    return;
+  }
+  if (filter === "residual") {
+    get("documents").replaceChildren(makeResidualSection(search));
+    updateResidualProgress();
     return;
   }
   const available = library.filter((doc) => filterMatches(doc, filter) && [
@@ -916,11 +1004,11 @@ function savePosition(send = false) {
 async function play(doc, mode, id, seconds = 0) {
   if (!canPlay(doc, mode, id)) throw new Error("Questa versione audio non è ancora disponibile.");
   const version = versionFor(doc, mode);
-  if (doc.lesson && playing?.doc.id === doc.id && playing.doc.versions.full.revision === version.revision
+  if ((doc.lesson || doc.recording) && playing?.doc.id === doc.id && playing.doc.versions.full.revision === version.revision
       && !audio.error) {
     audio.currentTime = audio.readyState ? Math.min(playbackDuration(), seconds) : seconds;
     await audio.play();
-    store("asl-current", doc.id);
+    if (doc.lesson) store("asl-current", doc.id);
     return;
   }
   const track = version.tracks.find((item) => item.id === id);
@@ -937,20 +1025,21 @@ async function play(doc, mode, id, seconds = 0) {
   if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
   if (offlineCopy) blobUrl = URL.createObjectURL(await offlineCopy.blob());
   const remote = blobUrl ? null : cloud?.playback(version, track);
-  const title = doc.lesson ? "Lezione " + aslNumber(doc) : track?.title || versionLabels[mode];
+  const title = doc.lesson ? "Lezione " + aslNumber(doc) : track?.title || (doc.recording ? doc.title : versionLabels[mode]);
   playing = { doc, mode, id, clip: remote?.clip };
   get("player").hidden = false;
   get("track-title").textContent = title;
-  get("document-title").textContent = doc.title;
+  get("document-title").textContent = doc.recording ? doc.subject : doc.title;
+  get("remaining").hidden = !doc.recording;
   get("download").href = blobUrl || downloadUrl(doc, mode, id);
-  get("download").download = doc.lesson?.filename || (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
+  get("download").download = doc.lesson?.filename || doc.recording?.filename || (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
   audio.src = blobUrl || remote?.url || path;
   const start = playing.clip?.start || 0;
   if (start > 0 || seconds > 0) audio.currentTime = start + Math.min(seconds, playing.clip?.duration ?? seconds);
   audio.playbackRate = Number(get("rate").value);
   if ("mediaSession" in navigator && "MediaMetadata" in window) {
     navigator.mediaSession.metadata = new MediaMetadata({
-      title, album: doc.title, artist: "Audio Studio AI",
+      title, album: doc.recording ? doc.subject : doc.title, artist: "Audio Studio AI",
       artwork: [{ src: new URL("./icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }],
     });
   }
@@ -965,6 +1054,15 @@ function adjacent(direction) {
     const target = documents.find((doc) => doc.id === aslQueue[index + direction]);
     if (index < 0 || !target || !canPlay(target, "full")) return false;
     play(target, "full", 0).catch((error) => report(error.message, true));
+    return true;
+  }
+  if (playing.doc.recording) {
+    const markers = playing.doc.recording.markers;
+    const position = playbackPosition();
+    const target = direction > 0 ? markers.find((marker) => marker.time > position + 0.5)
+      : markers.findLast((marker) => marker.time < position - 2);
+    if (!target) return false;
+    seekTo(target.time);
     return true;
   }
   const target = versionFor(playing.doc, playing.mode).tracks.find((track) => track.id === playing.id + direction);
@@ -983,13 +1081,16 @@ function renderTime() {
   get("duration").textContent = duration(playbackDuration());
   get("seek").max = playbackDuration();
   get("seek").value = position;
+  get("remaining").textContent = "−" + duration(playbackDuration() - position);
   if (playing?.doc.lesson) updateAslProgress();
+  if (playing?.doc.recording) updateResidualProgress();
 }
 
 function updatePlayButton() {
   get("toggle").textContent = audio.paused ? "▶" : "❚❚";
   get("toggle").setAttribute("aria-label", audio.paused ? "Riproduci" : "Pausa");
   if (playing?.doc.lesson) updateAslProgress();
+  if (playing?.doc.recording) updateResidualProgress();
 }
 
 async function upload(files) {
@@ -1144,6 +1245,8 @@ audio.addEventListener("ended", () => {
     store("asl-completed", [...aslCompleted]);
     updatePlayButton();
     adjacent(1);
+  } else if (playing?.doc.recording) {
+    updatePlayButton();
   } else if (playing?.id) adjacent(1);
 });
 window.addEventListener("pagehide", () => savePosition());
@@ -1160,13 +1263,19 @@ if ("mediaSession" in navigator) {
     try { navigator.mediaSession.setActionHandler(action, handler); } catch { /* Browser-specific */ }
   }
 }
+function pollLibrary(task, interval) {
+  setInterval(() => {
+    if (!playing?.doc.recording || audio.paused) task();
+  }, interval);
+}
+
 if (cloud) {
   get("upload-zone").hidden = true;
   cloud.bind(() => { refresh(true); updateOnlineQueue(); });
   updateOnlineQueue();
-  setInterval(updateOnlineQueue, 15000);
+  pollLibrary(updateOnlineQueue, 15000);
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 api("/api/health").then((value) => { health = value; }).catch(() => {});
 refresh(true);
-setInterval(refresh, 3000);
+pollLibrary(refresh, 3000);

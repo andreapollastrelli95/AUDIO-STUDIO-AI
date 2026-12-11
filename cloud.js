@@ -36,7 +36,7 @@
     if (loading) return loading;
     if (Date.now() < retryAfter) throw new Error("Riconnessione in corso.");
     loading = (async () => {
-      const response = await fetch(window.AudioStudioCloudEndpoint + "/catalog?courses=1", {
+      const response = await fetch(window.AudioStudioCloudEndpoint + "/catalog?courses=1&residual=1", {
         method: "POST",
         headers: { "X-Studio-Key": key },
         cache: "no-store",
