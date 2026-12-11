@@ -24,6 +24,8 @@ SPEECH_PROMPT = (
     "Pronuncia soltanto il testo fra <lettura> e </lettura>, senza aggiungere, eliminare o modificare parole."
 )
 KEY_PATH = Path(__file__).resolve().parent / ".runtime" / "google-settings.json"
+CLOUD_ACCESS = KEY_PATH.with_name("cloud-access.json")
+CLOUD_ENDPOINT = "https://wfzrajatbmwprdynkpck.supabase.co/functions/v1/audio-studio-library"
 KEY_LOCK = RLock()
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,128}")
 
@@ -99,7 +101,10 @@ def assistant(messages):
 
 
 def speech(text, voice="Orus"):
-    result = google_request(configured_key(), SPEECH_MODEL, {
+    key = configured_key()
+    if not key and CLOUD_ACCESS.is_file():
+        return cloud_speech(text, voice)
+    result = google_request(key, SPEECH_MODEL, {
         "contents": [{"parts": [{"text": SPEECH_PROMPT + "\n\n<lettura>\n" + text + "\n</lettura>"}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
@@ -116,6 +121,34 @@ def speech(text, voice="Orus"):
             rate = re.search(r"\brate=(\d+)", data.get("mimeType", ""))
             return b64decode(data["data"]), int(rate[1]) if rate else 24000
     raise RuntimeError("Gemini non ha restituito audio.")
+
+
+def cloud_speech(text, voice):
+    read_key = json.loads(CLOUD_ACCESS.read_text(encoding="utf-8")).get("read", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", read_key):
+        raise ValueError("Il codice della biblioteca cloud non è valido.")
+    request = Request(CLOUD_ENDPOINT + "/gemini-speech", json.dumps({"text": text, "voice": voice}).encode(), {
+        "X-Studio-Key": read_key, "Content-Type": "application/json",
+    })
+    try:
+        with urlopen(request, timeout=85) as response:
+            data = response.read()
+        with wave.open(io.BytesIO(data), "rb") as stream:
+            if stream.getnchannels() != 1 or stream.getsampwidth() != 2 or not stream.getnframes():
+                raise wave.Error("Formato audio inatteso")
+            return stream.readframes(stream.getnframes()), stream.getframerate()
+    except HTTPError as error:
+        with error:
+            payload = error.read(4096)
+        try:
+            message = json.loads(payload).get("error")
+        except (ValueError, AttributeError):
+            message = None
+        raise ValueError(message or f"Il servizio vocale cloud ha risposto con HTTP {error.code}.") from None
+    except (URLError, TimeoutError):
+        raise RuntimeError("Il servizio vocale cloud non è raggiungibile.") from None
+    except (wave.Error, EOFError):
+        raise RuntimeError("Il servizio vocale cloud ha restituito un audio non valido.") from None
 
 
 def speech_clip(text, voice):

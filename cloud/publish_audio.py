@@ -87,10 +87,10 @@ def inventory(document_ids=None, voice=None):
             doc["collection"] = entry["collection"]
         doc["versions"] = {}
         for mode, version in entry["versions"].items():
+            if voice is not None and (version.get("job") or version.get("voice") != voice):
+                continue
             if version["status"] != "ready":
                 raise ValueError("Completa la conversione sul PC prima di sincronizzare la biblioteca.")
-            if voice is not None and (version.get("job") or version.get("voice") != voice):
-                raise ValueError("La rigenerazione con la voce scelta non è completa.")
             revision = version["revision"]
             directory = DATA / entry["id"] / revision
             path = directory / "complete.mp3"
@@ -128,9 +128,9 @@ def check_endpoint(endpoint):
     return parsed
 
 
-def publish(endpoint, workers=12, already_uploaded=None, *, document_ids=None, voice=None, before_catalog=None):
+def publish(endpoint, workers=12, already_uploaded=None, *, payload=None, merge_catalog=None):
     parsed = check_endpoint(endpoint)
-    catalog, files = inventory(document_ids, voice)
+    catalog, files = payload if payload is not None else inventory()
     print(f"{len(catalog['documents'])} documenti, {len(files)} MP3, {sum(f.stat().st_size for f in files.values()):,} byte.", flush=True)
     remaining = {
         path: file for path, file in files.items()
@@ -162,8 +162,8 @@ def publish(endpoint, workers=12, already_uploaded=None, *, document_ids=None, v
             future.result()
             if count % 5 == 0 or count == len(files):
                 print(f"MP3 caricati: {count}/{len(files)}", flush=True)
-    if before_catalog:
-        before_catalog()
+    if merge_catalog:
+        catalog = merge_catalog(catalog)
     send("catalog.json", json.dumps(catalog, ensure_ascii=False).encode())
     print("Catalogo cloud pubblicato nell’archivio privato.", flush=True)
 
@@ -172,7 +172,8 @@ def sync_voice(endpoint):
     check_endpoint(endpoint)
     if not ACCESS.is_file():
         raise ValueError("Apri la cartella originale di AUDIO STUDIO AI sul PC. Mancano le credenziali cloud locali.")
-    if not local_json("/api/health").get("voice_sync"):
+    health = local_json("/api/health")
+    if health.get("voice_sync") != "orus":
         raise ValueError("Riavvia il servizio AUDIO STUDIO AI con la versione aggiornata.")
     header = {"X-Studio-Key": key_file()["read"], "Content-Type": "application/json"}
 
@@ -181,13 +182,10 @@ def sync_voice(endpoint):
         with request(endpoint + "/" + action, data, headers=header, timeout=30) as response:
             return json.load(response)
 
-    choice = cloud_json("voices")
-    if not choice.get("saved"):
-        raise ValueError("Apri Impostazioni voce su iPhone e salva prima la voce che vuoi usare.")
-    voice = choice["voice"]
+    voice = "orus"
     settings = local_json("/api/voices")
-    if voice not in settings["voices"]:
-        raise ValueError("La voce scelta su iPhone non è disponibile su questo PC. Verifica modelli o chiave Gemini.")
+    if not health.get("gemini") and not cloud_json("google-settings").get("configured"):
+        raise ValueError("Aggiungi una chiave Gemini nell’Assistente AI su iPhone o sul PC.")
     if settings["paused"]:
         raise ValueError("Riprendi la coda da Impostazioni voce sul PC.")
     remote = cloud_json("catalog")["documents"]
@@ -195,43 +193,48 @@ def sync_voice(endpoint):
     if not document_ids:
         raise ValueError("La biblioteca iPhone è vuota.")
 
-    def versions():
-        local = {doc["id"]: doc for doc in local_json("/api/documents") if doc["id"] in document_ids}
-        if set(local) != document_ids:
-            raise ValueError("Sul PC mancano documenti della biblioteca iPhone.")
-        return [local[doc["id"]]["versions"][mode] for doc in remote for mode in doc["versions"]]
+    def local_documents():
+        return {doc["id"]: doc for doc in local_json("/api/documents") if doc["id"] in document_ids}
 
-    ready = versions()
+    local = local_documents()
+    if set(local) != document_ids:
+        raise ValueError("Sul PC mancano documenti della biblioteca iPhone.")
+    pending = [doc for doc in remote if any(version.get("voice") != voice for version in doc["versions"].values())]
+    ready = [local[doc["id"]]["versions"][mode] for doc in pending for mode in doc["versions"]]
     if any(not entry.get("revision") for entry in ready):
         raise ValueError("Completa prima l’integrale e la sintesi dei documenti sul PC.")
     if any(entry.get("job") for entry in ready):
         raise ValueError("Attendi il completamento della coda sul PC prima di sincronizzare.")
-    print(f"Rigenerazione con {choice['voices'][voice]}. Lascia acceso il PC.", flush=True)
-    for key in sorted(document_ids):
-        local_json("/api/regenerate", {"id": key, "voice": voice})
-    last_count = None
-    while True:
-        current = versions()
-        done = sum(entry.get("voice") == voice and not entry.get("job") for entry in current)
-        if done != last_count:
-            print(f"Versioni pronte: {done}/{len(current)}", flush=True)
-            last_count = done
-        if not any(entry.get("job") for entry in current):
-            errors = [entry["error"] for entry in current if entry.get("voice") != voice and entry.get("error")]
-            if done != len(current):
-                raise ValueError(errors[0] if errors else "La rigenerazione è incompleta. Riprova dal PC.")
-            break
-        if local_json("/api/voices")["paused"]:
-            raise ValueError("La coda è in pausa. Riprendila dal PC e rilancia la sincronizzazione a fine rigenerazione.")
-        time.sleep(10)
-
-    def confirm_choice():
-        latest = cloud_json("voices")
-        if not latest.get("saved") or latest.get("voice") != voice:
-            raise ValueError("La voce su iPhone è cambiata durante l’operazione. Rilancia la sincronizzazione.")
+    def merge_catalog(update):
+        latest = cloud_json("catalog")["documents"]
+        replacements = {doc["id"]: doc["versions"] for doc in update["documents"]}
+        if not replacements.keys() <= {doc["id"] for doc in latest}:
+            raise ValueError("La biblioteca online è cambiata durante la sincronizzazione.")
+        for doc in latest:
+            doc["versions"].update(replacements.get(doc["id"], {}))
+        return {"documents": latest}
 
     uploaded = {version["cloud_path"]: version["bytes"] for doc in remote for version in doc["versions"].values()}
-    publish(endpoint, already_uploaded=uploaded, document_ids=document_ids, voice=voice, before_catalog=confirm_choice)
+    for index, doc in enumerate(pending, start=1):
+        key = doc["id"]
+        print(f"Orus · Documento {index}/{len(pending)}. Lascia acceso il PC.", flush=True)
+        local_json("/api/regenerate", {"id": key, "voice": voice})
+        while True:
+            current = local_documents()[key]["versions"]
+            if not any(entry.get("job") for entry in current.values()):
+                break
+            if local_json("/api/voices")["paused"]:
+                raise ValueError("La coda è in pausa. Riprendila dal PC e poi rilancia la sincronizzazione.")
+            time.sleep(5)
+        payload = inventory({key}, voice)
+        converted = payload[0]["documents"][0]["versions"]
+        if converted:
+            publish(endpoint, already_uploaded=uploaded, payload=payload, merge_catalog=merge_catalog)
+        missing = [current[mode] for mode in doc["versions"] if mode not in converted]
+        if missing:
+            errors = [entry["error"] for entry in missing if entry.get("error")]
+            raise ValueError(errors[0] if errors else "Rigenerazione incompleta. Rilancia la sincronizzazione.")
+    print("Gli audio della biblioteca iPhone sono aggiornati con Orus.", flush=True)
 
 
 if __name__ == "__main__":

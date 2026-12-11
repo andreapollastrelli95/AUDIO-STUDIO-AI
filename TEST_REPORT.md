@@ -1,5 +1,11 @@
 # Collaudo
 
+## Orus come voce predefinita
+
+- Su Linux sono passati otto test con dati sintetici. Il test Edge per riproduzione, Range e offline è stato saltato. È stato verificato il passaggio a Orus anche con una preferenza Nicola già salvata, l’uso della configurazione Gemini online dal PC e la pubblicazione parziale dopo l’esaurimento della quota.
+- In Chromium con profilo iPhone 13, un catalogo simulato con Cosimo e Orus ha abilitato solo la riproduzione in voce Orus. L’assistente ha richiesto la lettura della risposta con Orus. Con FFmpeg e Gemini simulato è stato verificato il riuso dei segmenti già generati dopo un errore di quota.
+- La rigenerazione della biblioteca reale richiede i documenti originali sul PC Windows.
+
 ## Sincronizzazione iPhone e lettura Gemini
 
 - Su Linux sono passati sei test con documenti sintetici, inclusi la scelta della voce salvata online, il controllo prima di pubblicare il catalogo e la risposta WAV. Il test di riproduzione, Range e offline usa Microsoft Edge su Windows ed è stato saltato.

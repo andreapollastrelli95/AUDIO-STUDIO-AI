@@ -1,10 +1,10 @@
 import asyncio
 from datetime import date
 from functools import lru_cache
-from importlib.util import find_spec
 import json
 from pathlib import Path
 import re
+import shutil
 from tempfile import TemporaryDirectory
 from threading import RLock
 import wave
@@ -15,7 +15,7 @@ RUNTIME = Path(__file__).resolve().parent / ".runtime"
 PREVIEWS = RUNTIME / "voice-tests"
 SETTINGS = RUNTIME / "voice-settings.json"
 MODELS = RUNTIME / "voices" / "kokoro"
-DEFAULT = "giuseppe"
+DEFAULT = "orus"
 SAMPLE_ID = re.compile(r"[a-z][a-z0-9-]{0,40}")
 LOCK = RLock()
 VOICE_LIST = {
@@ -33,20 +33,13 @@ ROMAN = {numeral: str(i) for i, numeral in enumerate(
 
 
 def available_voices():
-    return {
-        key: label for key, (label, engine, *_) in VOICE_LIST.items()
-        if (engine == "edge" and find_spec("edge_tts"))
-        or (engine == "google" and google_ai.configured_key())
-        or (engine == "kokoro" and find_spec("kokoro_onnx")
-            and all((MODELS / filename).is_file()
-                    for filename in ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")))
-    }
+    return {DEFAULT: VOICE_LIST[DEFAULT][0]} if google_ai.configured_key() or google_ai.CLOUD_ACCESS.is_file() else {}
 
 
 def preferences():
     with LOCK:
         saved = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.is_file() else {}
-        return {"voice": saved.get("voice", DEFAULT), "paused": bool(saved.get("paused"))}
+        return {"voice": DEFAULT, "paused": bool(saved.get("paused"))}
 
 
 def save_preferences(**changes):
@@ -66,7 +59,7 @@ def preview_list():
     return [
         sample | {"url": "/voice-preview/" + sample["id"] + ".mp3"}
         for sample in json.loads(file.read_text(encoding="utf-8"))["samples"]
-        if SAMPLE_ID.fullmatch(sample["id"]) and (PREVIEWS / (sample["id"] + ".mp3")).is_file()
+        if sample["id"] == DEFAULT and (PREVIEWS / (sample["id"] + ".mp3")).is_file()
     ]
 
 
@@ -108,8 +101,11 @@ def render_neural(text, key, output, bitrate="48k", checkpoint=lambda: None):
 
     _, engine, voice, rate, pitch = VOICE_LIST[key]
     narration = normalize(pronunciation(text))
+    cache = output.with_name(output.stem + "-parts")
+    if engine == "google":
+        cache.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="audio-", dir=output.parent) as temp:
-        folder = Path(temp)
+        folder = cache if engine == "google" else Path(temp)
         names = []
         limit = {"edge": 3000, "google": 850, "kokoro": 750}[engine]
         for index, fragment in enumerate(split_text(narration, limit)):
@@ -126,8 +122,13 @@ def render_neural(text, key, output, bitrate="48k", checkpoint=lambda: None):
                     raise RuntimeError("La voce Microsoft Neural non risponde. Riprova o scegli una voce disponibile.") from None
                 ffmpeg(["-i", source.name, "-ar", "24000", "-ac", "1", name], folder)
             elif engine == "google":
-                pcm, sample_rate = google_ai.speech(fragment, voice)
-                pcm_wave(target, pcm, sample_rate)
+                if not target.is_file():
+                    pcm, sample_rate = google_ai.speech(fragment, voice)
+                    if not pcm or len(pcm) % 2:
+                        raise RuntimeError("Gemini ha restituito un audio non valido.")
+                    temporary = target.with_suffix(".tmp")
+                    pcm_wave(temporary, pcm, sample_rate)
+                    temporary.replace(target)
             else:
                 # eSpeak configuration is shared by the process.
                 with LOCK:
@@ -147,4 +148,6 @@ def render_neural(text, key, output, bitrate="48k", checkpoint=lambda: None):
                 "loudnorm=I=-18:LRA=7:TP=-1.5", "-ar", "24000", "-ac", "1",
                 "-codec:a", "libmp3lame", "-b:a", bitrate, "complete.mp3"], folder)
         (folder / "complete.mp3").replace(output)
+        if engine == "google":
+            shutil.rmtree(cache, ignore_errors=True)
         return duration

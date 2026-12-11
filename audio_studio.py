@@ -234,10 +234,8 @@ def convert(key, mode):
         if plan_file.exists():
             plan = json.loads(plan_file.read_text(encoding="utf-8"))
         else:
-            if previous:
-                cached_plan = folder / previous / "sections.json"
-                if not cached_plan.is_file():
-                    raise ValueError("Il testo già preparato non è disponibile per questa versione.")
+            cached_plan = folder / previous / "sections.json" if previous else None
+            if cached_plan and cached_plan.is_file():
                 plan = json.loads(cached_plan.read_text(encoding="utf-8"))
             else:
                 source_path = folder / f"source{document['extension']}"
@@ -304,7 +302,7 @@ def preferred_voice():
 def enqueue(key, mode, voice, use_ai, *, reuse=False):
     with LOCK:
         if mode not in VERSIONS or voice not in voices() or not isinstance(use_ai, bool):
-            raise ValueError("Seleziona una voce disponibile in Impostazioni voce.")
+            raise ValueError("Configura la chiave Gemini in Assistente AI per usare Orus.")
         document = load(key)
         version = document["versions"][mode]
         if (key, mode) in ACTIVE:
@@ -486,7 +484,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return self.json({
                     "ready": True, "voices": voices(),
                     "gemini": bool(google_ai.configured_key()),
-                    "voice_sync": True,
+                    "voice_sync": "orus",
                 })
             if path == "/api/documents":
                 return self.json(documents())
@@ -531,7 +529,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return self.json(voice_studio.preferences())
                 voice = body.get("voice", preferred_voice())
                 if not isinstance(voice, str) or voice not in voices():
-                    raise ValueError("Seleziona una voce disponibile in Impostazioni voce.")
+                    raise ValueError("Configura la chiave Gemini in Assistente AI per usare Orus.")
                 if body.get("all") is True:
                     selected = documents()
                 elif isinstance(body.get("id"), str) and re.fullmatch(KEY, body["id"]):
