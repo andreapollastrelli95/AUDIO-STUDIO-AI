@@ -104,6 +104,7 @@ async function api(path, body, raw = false, name = "") {
     body: raw ? body : body === undefined ? undefined : JSON.stringify(body),
     cache: "no-store",
   });
+  if (response.ok && path === "/api/gemini-speech") return response.blob();
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Richiesta non riuscita.");
   return result;
@@ -319,9 +320,7 @@ function showVoiceChoice(settings) {
     picker.append(option);
   }
   picker.value = settings.voice;
-  get("voice-note").textContent = cloud
-    ? "La voce preferita viene salvata per la biblioteca online. La generazione degli MP3 si avvia dall’app sul PC."
-    : "Microsoft e Gemini elaborano il testo online. Nicola genera l’audio sul PC.";
+  updateVoiceNote(settings.voice);
   get("pause-queue").hidden = Boolean(cloud);
   get("pause-queue").textContent = settings.paused ? "Riprendi coda" : "Pausa coda";
   get("regenerate-library").hidden = Boolean(cloud);
@@ -345,6 +344,19 @@ function showVoiceChoice(settings) {
   }
 }
 
+function updateVoiceNote(voice) {
+  const note = get("voice-note");
+  if (!cloud) {
+    note.textContent = "Microsoft e Gemini elaborano il testo online. Nicola genera l’audio sul PC.";
+    return;
+  }
+  const versions = documents.flatMap((doc) => Object.values(doc.versions));
+  const matching = versions.filter((version) => version.voice === voice).length;
+  const label = voicePreferences.voices[voice]?.split(" · ")[0] || "la voce salvata";
+  note.textContent = `${matching} di ${versions.length} versioni audio con ${label}. ` +
+    (matching < versions.length ? "Sul PC, avvia Aggiorna audio iPhone per rigenerare e pubblicare gli MP3." : "");
+}
+
 get("open-voices").addEventListener("click", async () => {
   get("voice-form").hidden = true;
   voiceFeedback.textContent = "Caricamento delle voci…";
@@ -366,6 +378,7 @@ get("voice-form").addEventListener("submit", async (event) => {
   try {
     const settings = await api("/api/voices", { voice: get("preferred-voice").value });
     voicePreferences = { ...voicePreferences, ...settings };
+    updateVoiceNote(voicePreferences.voice);
     voiceFeedback.textContent = "Voce preferita salvata.";
   } catch (error) {
     voiceFeedback.textContent = error.message;
@@ -409,9 +422,27 @@ const question = get("assistant-question");
 let assistantReady = false;
 let assistantBusy = false;
 let conversation = [];
+let speechBusy = false;
+let speechUrl = "";
+let speechSession = 0;
+const speechClip = get("gemini-clip");
+const speechText = get("gemini-text");
+const speechFeedback = get("gemini-speech-feedback");
+const speechButton = get("generate-speech");
+const readAnswer = get("read-answer");
+
+function clearSpeech() {
+  speechClip.pause();
+  speechClip.removeAttribute("src");
+  speechClip.load();
+  speechClip.hidden = true;
+  if (speechUrl) URL.revokeObjectURL(speechUrl);
+  speechUrl = "";
+}
 
 function setAssistantStatus(configured) {
   assistantReady = configured;
+  speechButton.disabled = !configured || speechBusy;
   get("ask-assistant").disabled = !configured || assistantBusy;
   get("remove-google").hidden = !configured;
   get("google-panel").open = !configured;
@@ -439,7 +470,13 @@ async function updateGoogleKey(key, control) {
     const result = await api("/api/google-settings", { key });
     setAssistantStatus(result.configured);
     assistantFeedback.textContent = result.configured ? "Chiave Google salvata." : "Chiave Google rimossa.";
-    if (!result.configured) clearConversation();
+    if (!result.configured) {
+      clearConversation();
+      speechSession++;
+      clearSpeech();
+      speechText.value = "";
+      speechFeedback.textContent = "";
+    }
     if (!cloud) health = await api("/api/health");
   } catch (error) {
     assistantFeedback.textContent = error.message;
@@ -458,7 +495,47 @@ get("google-form").addEventListener("submit", (event) => {
   if (key) updateGoogleKey(key, event.submitter);
 });
 get("remove-google").addEventListener("click", (event) => updateGoogleKey(null, event.currentTarget));
-assistantDialog.addEventListener("close", () => { get("google-key").value = ""; });
+assistantDialog.addEventListener("close", () => {
+  get("google-key").value = "";
+  speechSession++;
+  clearSpeech();
+  speechFeedback.textContent = "";
+});
+
+readAnswer.addEventListener("click", () => {
+  const answer = conversation.at(-1)?.text || "";
+  speechText.value = answer.slice(0, speechText.maxLength);
+  speechFeedback.textContent = answer.length > speechText.maxLength
+    ? "Sono stati inseriti i primi 3000 caratteri della risposta."
+    : "";
+  speechText.focus();
+});
+
+speechClip.addEventListener("play", () => audio.pause());
+audio.addEventListener("play", () => speechClip.pause());
+get("gemini-speech-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const text = speechText.value.trim();
+  if (!text || speechBusy || !assistantReady) return;
+  const session = speechSession;
+  speechBusy = true;
+  speechButton.disabled = true;
+  clearSpeech();
+  speechFeedback.textContent = "Gemini sta generando l’audio…";
+  try {
+    const blob = await api("/api/gemini-speech", { text, voice: get("gemini-voice").value });
+    if (session !== speechSession) return;
+    speechUrl = URL.createObjectURL(blob);
+    speechClip.src = speechUrl;
+    speechClip.hidden = false;
+    speechFeedback.textContent = "Audio pronto. Tocca Riproduci per ascoltarlo.";
+  } catch (error) {
+    if (session === speechSession) speechFeedback.textContent = error.message || "Audio non disponibile.";
+  } finally {
+    speechBusy = false;
+    speechButton.disabled = !assistantReady;
+  }
+});
 
 function logMessage(role, text) {
   const message = node("div", "", "conversation-message " + role);
@@ -473,6 +550,7 @@ function clearConversation() {
   assistantLog.replaceChildren();
   assistantLog.hidden = true;
   get("clear-assistant").hidden = true;
+  readAnswer.hidden = true;
 }
 
 get("clear-assistant").addEventListener("click", clearConversation);
@@ -496,6 +574,7 @@ get("assistant-form").addEventListener("submit", async (event) => {
     logMessage("model", result.answer);
     if (question.value.trim() === text) question.value = "";
     get("clear-assistant").hidden = false;
+    readAnswer.hidden = false;
     assistantFeedback.textContent = "";
   } catch (error) {
     assistantFeedback.textContent = error.message || "Richiesta a Gemini non riuscita.";

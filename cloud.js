@@ -100,7 +100,7 @@
     async api(path, body) {
       if (path === "/api/documents") return catalog();
       if (path === "/api/health") return Promise.resolve({ ready: true, voices: {}, gemini: false });
-      if (["/api/google-settings", "/api/assistant", "/api/voices"].includes(path)) {
+      if (["/api/google-settings", "/api/assistant", "/api/voices", "/api/gemini-speech"].includes(path)) {
         if (!key || invalidKey) throw new Error("Apri la biblioteca con il tuo codice personale.");
         const response = await fetch(window.AudioStudioCloudEndpoint + path.slice(4), {
           method: "POST",
@@ -108,6 +108,7 @@
           body: JSON.stringify(body ?? {}),
           cache: "no-store",
         });
+        if (response.ok && path === "/api/gemini-speech") return response.blob();
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "Richiesta non riuscita.");
         return result;

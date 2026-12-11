@@ -157,8 +157,8 @@
       <form method="dialog"><button class="button" aria-label="Chiudi assistente">Chiudi</button></form>
     </div>
     <details id="google-panel" class="google-panel">
-      <summary>Chiave API Google</summary>
-      <p class="muted">Per usare il piano gratuito, crea una chiave in un progetto senza fatturazione attiva.</p>
+      <summary>Chiave API Google Gemini</summary>
+      <p class="muted">Una sola chiave abilita l’assistente e le voci Gemini. Per usare la quota gratuita, crea la chiave in un progetto senza fatturazione attiva.</p>
       <p><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Apri Google AI Studio</a></p>
       <form id="google-form">
         <label for="google-key">Incolla la chiave API</label>
@@ -179,6 +179,25 @@
         <button id="clear-assistant" class="button" type="button" hidden>Nuova chat</button>
       </div>
     </form>
+    <details class="google-panel" id="gemini-voices">
+      <summary>Voci Gemini</summary>
+      <form id="gemini-speech-form">
+        <label for="gemini-voice">Voce</label>
+        <select id="gemini-voice">
+          <option value="Orus">Orus</option>
+          <option value="Charon">Charon</option>
+          <option value="Kore">Kore</option>
+        </select>
+        <label for="gemini-text">Testo da leggere</label>
+        <textarea id="gemini-text" rows="3" maxlength="3000" required></textarea>
+        <div class="card-actions">
+          <button class="button primary" id="generate-speech" disabled>Genera audio</button>
+          <button class="button" id="read-answer" type="button" hidden>Usa l’ultima risposta</button>
+        </div>
+      </form>
+      <p id="gemini-speech-feedback" class="muted" role="status"></p>
+      <audio id="gemini-clip" controls hidden aria-label="Lettura Gemini"></audio>
+    </details>
   </dialog>
 </body>
 </html>
