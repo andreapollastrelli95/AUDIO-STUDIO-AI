@@ -96,6 +96,7 @@ dialog .checkbox { display: flex; align-items: start; gap: 6px; font-weight: 400
 .voice-previews { display: grid; gap: 12px; margin-top: 16px; }
 .voice-preview { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 11px; }
 .voice-preview audio { display: block; width: 100%; margin-top: 6px; height: 40px; }
+#gemini-clip { width: 100%; }
 .google-panel { border-bottom: 1px solid var(--line); margin-top: 14px; padding-bottom: 12px; }
 .google-panel summary { cursor: pointer; font-weight: 650; }
 .studio-dialog textarea {

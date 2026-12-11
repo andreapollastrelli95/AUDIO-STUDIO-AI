@@ -486,6 +486,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return self.json({
                     "ready": True, "voices": voices(),
                     "gemini": bool(google_ai.configured_key()),
+                    "voice_sync": True,
                 })
             if path == "/api/documents":
                 return self.json(documents())
@@ -500,7 +501,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if match:
                 return self.media(match[1], match[2], int(match[3]), url.query == "download=1")
         if self.command == "POST":
-            if path in {"/api/google-settings", "/api/assistant", "/api/voices", "/api/regenerate"}:
+            if path in {"/api/google-settings", "/api/assistant", "/api/gemini-speech", "/api/voices", "/api/regenerate"}:
                 body = json.loads(self.read_body(65536))
                 if not isinstance(body, dict):
                     raise ValueError("Richiesta non valida.")
@@ -510,6 +511,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return self.json(google_ai.save_key(body["key"]))
                 if path == "/api/assistant":
                     return self.json(google_ai.assistant(body.get("messages")))
+                if path == "/api/gemini-speech":
+                    clip = google_ai.speech_clip(body.get("text"), body.get("voice"))
+                    return self.send_data(HTTPStatus.OK, clip, "audio/wav")
                 if path == "/api/voices":
                     if "voice" in body:
                         if body["voice"] not in voices():
@@ -525,8 +529,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                             else:
                                 RUN_QUEUE.set()
                     return self.json(voice_studio.preferences())
-                voice = preferred_voice()
-                if voice not in voices():
+                voice = body.get("voice", preferred_voice())
+                if not isinstance(voice, str) or voice not in voices():
                     raise ValueError("Seleziona una voce disponibile in Impostazioni voce.")
                 if body.get("all") is True:
                     selected = documents()

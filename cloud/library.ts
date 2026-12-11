@@ -9,7 +9,9 @@ const previewId = /^[a-z][a-z0-9-]{0,40}$/;
 const previewPath = /^samples\/[a-z][a-z0-9-]{0,40}\.mp3$/;
 const signedLifetime = 6 * 60 * 60;
 const assistantModel = "gemini-3.1-flash-lite";
-const googleEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + assistantModel;
+const speechModel = "gemini-2.5-flash-preview-tts";
+const speechVoices = new Set(["Orus", "Charon", "Kore"]);
+const googleEndpoint = "https://generativelanguage.googleapis.com/v1beta/models/";
 const encoder = new TextEncoder();
 const privateObject = "/object/authenticated/" + bucket + "/";
 const storedObject = "/object/" + bucket + "/";
@@ -88,10 +90,10 @@ async function googleKey() {
   }
 }
 
-async function google(key: string, input?: unknown) {
+async function google(key: string, input?: unknown, model = assistantModel) {
   let response: Response;
   try {
-    response = await fetch(googleEndpoint + (input ? ":generateContent" : ""), {
+    response = await fetch(googleEndpoint + model + (input ? ":generateContent" : ""), {
       method: input ? "POST" : "GET",
       headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
       body: input ? JSON.stringify(input) : undefined,
@@ -106,6 +108,52 @@ async function google(key: string, input?: unknown) {
   }
   if (!response.ok) throw new RequestError("Google Gemini non è disponibile. Riprova tra poco.", 502);
   return response.json();
+}
+
+async function speechClip(input: { text?: string; voice?: string }) {
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  if (!text || text.length > 3000) throw new RequestError("Inserisci da 1 a 3000 caratteri da leggere.");
+  if (!input.voice || !speechVoices.has(input.voice)) throw new RequestError("Scegli una voce Gemini disponibile.");
+  const key = await googleKey();
+  if (!key) throw new RequestError("Aggiungi una chiave Google nell’Assistente AI.");
+
+  const result = await google(key, {
+    contents: [{ parts: [{ text: "Leggi in italiano con dizione chiara, ritmo naturale e pause appropriate. " +
+      "Pronuncia soltanto il testo fra <lettura> e </lettura>, senza aggiungere o modificare parole.\n\n" +
+      "<lettura>\n" + text + "\n</lettura>" }] }],
+    generationConfig: {
+      responseModalities: ["AUDIO"],
+      speechConfig: { languageCode: "it-IT", voiceConfig: { prebuiltVoiceConfig: { voiceName: input.voice } } },
+    },
+  }, speechModel);
+  const candidate = result.candidates?.[0];
+  if (candidate?.finishReason === "MAX_TOKENS") {
+    throw new RequestError("La lettura supera la durata disponibile. Prova con un testo più breve.");
+  }
+  const parts: { inlineData?: { data?: string; mimeType?: string } }[] = candidate?.content?.parts ?? [];
+  const data = parts.find((part) => part.inlineData?.data)?.inlineData;
+  if (!data?.data) throw new RequestError("Gemini non ha restituito audio.", 502);
+  const rate = Number(data.mimeType?.match(/\brate=(\d+)/)?.[1] ?? 24000);
+  const pcm = decodeBytes(data.data);
+  if (!pcm.length || pcm.length % 2 || rate < 8000 || rate > 48000) {
+    throw new RequestError("Gemini ha restituito un audio non valido.", 502);
+  }
+  const wav = new Uint8Array(44 + pcm.length);
+  const header = new DataView(wav.buffer);
+  wav.set(encoder.encode("RIFF"), 0);
+  header.setUint32(4, wav.length - 8, true);
+  wav.set(encoder.encode("WAVEfmt "), 8);
+  header.setUint32(16, 16, true);
+  header.setUint16(20, 1, true);
+  header.setUint16(22, 1, true);
+  header.setUint32(24, rate, true);
+  header.setUint32(28, rate * 2, true);
+  header.setUint16(32, 2, true);
+  header.setUint16(34, 16, true);
+  wav.set(encoder.encode("data"), 36);
+  header.setUint32(40, pcm.length, true);
+  wav.set(pcm, 44);
+  return wav;
 }
 
 async function inputJson(request: Request) {
@@ -198,7 +246,9 @@ async function voiceSettings(input: { voice?: string }) {
   if (!Array.isArray(data.samples)) throw new Error("Provini non disponibili.");
   const samples = data.samples.filter((sample: { id: string }) => previewId.test(sample.id));
   const filename = (id: string) => "samples/" + id + ".mp3";
-  let { voice } = await privateJson("settings/voice.json", { voice: data.preferred });
+  const preference = await privateJson("settings/voice.json", {});
+  const saved = samples.some((sample: { id: string }) => sample.id === preference.voice);
+  let voice = saved ? preference.voice : data.preferred;
   if ("voice" in input) {
     if (typeof input.voice !== "string" || !samples.some((sample: { id: string }) => sample.id === input.voice)) {
       throw new RequestError("La voce scelta non è disponibile.");
@@ -210,6 +260,7 @@ async function voiceSettings(input: { voice?: string }) {
   const urls = await sign(samples.map((sample: { id: string }) => filename(sample.id)));
   return {
     voice,
+    saved,
     voices: Object.fromEntries(samples.map((sample: { id: string; label: string }) => [sample.id, sample.label])),
     samples: samples.map((sample: { id: string }) => ({ ...sample, url: urls[filename(sample.id)] })),
   };
@@ -231,7 +282,7 @@ Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
   if (request.method !== "POST") return json({ error: "Metodo non consentito." }, 405, headers);
   const action = new URL(request.url).pathname.split("/").pop();
-  const read = action === "catalog" || action === "assistant" || action === "google-settings" || action === "voices";
+  const read = ["catalog", "assistant", "google-settings", "voices", "gemini-speech"].includes(action ?? "");
   const write = action === "upload";
   if (!read && !write) return json({ error: "Risorsa non trovata." }, 404, headers);
 
@@ -252,6 +303,11 @@ Deno.serve(async (request: Request) => {
     }
     if (action === "google-settings") return json(await googleSettings(await inputJson(request)), 200, headers);
     if (action === "assistant") return json(await askAssistant(await inputJson(request)), 200, headers);
+    if (action === "gemini-speech") {
+      const wav = await speechClip(await inputJson(request));
+      headers.set("Content-Type", "audio/wav");
+      return new Response(wav, { headers });
+    }
     if (action === "voices") return json(await voiceSettings(await inputJson(request)), 200, headers);
 
     const record = await store(privateObject + "catalog.json");

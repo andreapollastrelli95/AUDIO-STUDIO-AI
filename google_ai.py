@@ -1,15 +1,18 @@
 from base64 import b64decode
 import json
+import io
 import os
 from pathlib import Path
 import re
 from threading import RLock
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import wave
 
 GOOGLE_API = "https://generativelanguage.googleapis.com/v1beta/models/"
 ASSISTANT_MODEL = "gemini-3.1-flash-lite"
 SPEECH_MODEL = "gemini-2.5-flash-preview-tts"
+SPEECH_VOICES = ("Orus", "Charon", "Kore")
 SYSTEM_PROMPT = (
     "Sei l'assistente di studio privato di AUDIO STUDIO AI. Rispondi in italiano, con chiarezza. "
     "Distingui fatti, interpretazioni e incertezze. Per domande giuridiche non inventare norme, "
@@ -17,7 +20,7 @@ SYSTEM_PROMPT = (
 )
 SPEECH_PROMPT = (
     "Leggi in italiano come un narratore professionista di audiolibri universitari. "
-    "Usa un tono maschile caldo, autorevole e rilassato, dizione chiara, ritmo regolare e pause appropriate. "
+    "Usa un tono naturale e rilassato, dizione chiara, ritmo regolare e pause appropriate. "
     "Pronuncia soltanto il testo fra <lettura> e </lettura>, senza aggiungere, eliminare o modificare parole."
 )
 KEY_PATH = Path(__file__).resolve().parent / ".runtime" / "google-settings.json"
@@ -96,7 +99,6 @@ def assistant(messages):
 
 
 def speech(text, voice="Orus"):
-    # The prompt and literal narration are separate so they are not both spoken.
     result = google_request(configured_key(), SPEECH_MODEL, {
         "contents": [{"parts": [{"text": SPEECH_PROMPT + "\n\n<lettura>\n" + text + "\n</lettura>"}]}],
         "generationConfig": {
@@ -104,10 +106,28 @@ def speech(text, voice="Orus"):
             "speechConfig": {"languageCode": "it-IT", "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}},
         },
     })
-    parts = (result.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
+    candidate = (result.get("candidates") or [{}])[0]
+    if candidate.get("finishReason") == "MAX_TOKENS":
+        raise ValueError("La lettura supera la durata disponibile. Prova con un testo più breve.")
+    parts = candidate.get("content", {}).get("parts", [])
     for part in parts:
         data = part.get("inlineData", {})
         if data.get("data"):
             rate = re.search(r"\brate=(\d+)", data.get("mimeType", ""))
             return b64decode(data["data"]), int(rate[1]) if rate else 24000
     raise RuntimeError("Gemini non ha restituito audio.")
+
+
+def speech_clip(text, voice):
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 3000:
+        raise ValueError("Inserisci da 1 a 3000 caratteri da leggere.")
+    if not isinstance(voice, str) or voice not in SPEECH_VOICES:
+        raise ValueError("Scegli una voce Gemini disponibile.")
+    pcm, rate = speech(text.strip(), voice)
+    if not pcm or len(pcm) % 2 or not 8000 <= rate <= 48000:
+        raise RuntimeError("Gemini ha restituito un audio non valido.")
+    output = io.BytesIO()
+    with wave.open(output, "wb") as stream:
+        stream.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+        stream.writeframes(pcm)
+    return output.getvalue()

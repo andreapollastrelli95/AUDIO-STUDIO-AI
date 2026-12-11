@@ -8,6 +8,6 @@ Le 17 guide Word, le 16 mappe mentali e le 17 presentazioni sono disponibili nel
 
 L’indirizzo locale è http://127.0.0.1:38471/. Il [repository pubblico](https://github.com/andreapollastrelli95/AUDIO-STUDIO-AI) e [GitHub Pages](https://andreapollastrelli95.github.io/AUDIO-STUDIO-AI/) contengono codice e risorse dell’interfaccia. La biblioteca remota contiene i 106 MP3 dei 53 documenti in un bucket privato su Supabase. L’accesso avviene tramite un link personale e URL di riproduzione temporanei. In WebKit con profilo iPhone è stata verificata la riproduzione cloud con le richieste al PC locale bloccate.
 
-**Impostazioni voce** offre cinque provini sullo stesso brano giuridico e la scelta della voce preferita. I comandi per rigenerare un documento o l’intera biblioteca sono nell’app sul PC. **Assistente AI** usa Gemini con una chiave Google personale. La configurazione online e quella locale sono indipendenti.
+**Impostazioni voce** offre cinque provini sullo stesso brano giuridico e mostra quante versioni pubblicate usano la voce preferita. **Aggiorna audio iPhone.cmd** sul PC rigenera i documenti già pubblicati usando la voce salvata online e pubblica il nuovo catalogo dopo il caricamento. **Assistente AI** usa una chiave Google personale per la chat e per leggere testi con Orus, Charon o Kore. La configurazione della chiave sul PC è indipendente da quella online.
 
 Per i risultati verificati vedi TEST_REPORT.md. Per dipendenze e avvio vedi SETUP.md.

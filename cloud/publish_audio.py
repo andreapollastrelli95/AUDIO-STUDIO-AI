@@ -66,9 +66,18 @@ def frame_offset(chapter):
     return head
 
 
-def inventory():
-    with request(LOCAL + "/api/documents", timeout=15) as result:
-        original = json.load(result)
+def local_json(path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    with request(LOCAL + path, data, headers={"X-Audio-Studio": "1", "Content-Type": "application/json"}, timeout=15) as response:
+        return json.load(response)
+
+
+def inventory(document_ids=None, voice=None):
+    original = local_json("/api/documents")
+    if document_ids is not None:
+        original = [entry for entry in original if entry["id"] in document_ids]
+        if {entry["id"] for entry in original} != document_ids:
+            raise ValueError("Sul PC mancano documenti della biblioteca iPhone.")
     if not original:
         raise ValueError("La biblioteca del PC è vuota.")
     documents, files = [], {}
@@ -80,6 +89,8 @@ def inventory():
         for mode, version in entry["versions"].items():
             if version["status"] != "ready":
                 raise ValueError("Completa la conversione sul PC prima di sincronizzare la biblioteca.")
+            if voice is not None and (version.get("job") or version.get("voice") != voice):
+                raise ValueError("La rigenerazione con la voce scelta non è completa.")
             revision = version["revision"]
             directory = DATA / entry["id"] / revision
             path = directory / "complete.mp3"
@@ -109,11 +120,17 @@ def inventory():
     return {"documents": documents}, files
 
 
-def publish(endpoint, workers=12, already_uploaded=None):
+def check_endpoint(endpoint):
     parsed = urlsplit(endpoint)
-    if parsed.scheme != "https" or not parsed.hostname or not parsed.hostname.endswith(".supabase.co"):
+    if (parsed.scheme != "https" or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or not parsed.hostname or not parsed.hostname.endswith(".supabase.co")):
         raise ValueError("Endpoint Supabase non valido.")
-    catalog, files = inventory()
+    return parsed
+
+
+def publish(endpoint, workers=12, already_uploaded=None, *, document_ids=None, voice=None, before_catalog=None):
+    parsed = check_endpoint(endpoint)
+    catalog, files = inventory(document_ids, voice)
     print(f"{len(catalog['documents'])} documenti, {len(files)} MP3, {sum(f.stat().st_size for f in files.values()):,} byte.", flush=True)
     remaining = {
         path: file for path, file in files.items()
@@ -145,8 +162,76 @@ def publish(endpoint, workers=12, already_uploaded=None):
             future.result()
             if count % 5 == 0 or count == len(files):
                 print(f"MP3 caricati: {count}/{len(files)}", flush=True)
+    if before_catalog:
+        before_catalog()
     send("catalog.json", json.dumps(catalog, ensure_ascii=False).encode())
     print("Catalogo cloud pubblicato nell’archivio privato.", flush=True)
+
+
+def sync_voice(endpoint):
+    check_endpoint(endpoint)
+    if not ACCESS.is_file():
+        raise ValueError("Apri la cartella originale di AUDIO STUDIO AI sul PC. Mancano le credenziali cloud locali.")
+    if not local_json("/api/health").get("voice_sync"):
+        raise ValueError("Riavvia il servizio AUDIO STUDIO AI con la versione aggiornata.")
+    header = {"X-Studio-Key": key_file()["read"], "Content-Type": "application/json"}
+
+    def cloud_json(action, body=None):
+        data = json.dumps(body or {}).encode()
+        with request(endpoint + "/" + action, data, headers=header, timeout=30) as response:
+            return json.load(response)
+
+    choice = cloud_json("voices")
+    if not choice.get("saved"):
+        raise ValueError("Apri Impostazioni voce su iPhone e salva prima la voce che vuoi usare.")
+    voice = choice["voice"]
+    settings = local_json("/api/voices")
+    if voice not in settings["voices"]:
+        raise ValueError("La voce scelta su iPhone non è disponibile su questo PC. Verifica modelli o chiave Gemini.")
+    if settings["paused"]:
+        raise ValueError("Riprendi la coda da Impostazioni voce sul PC.")
+    remote = cloud_json("catalog")["documents"]
+    document_ids = {doc["id"] for doc in remote}
+    if not document_ids:
+        raise ValueError("La biblioteca iPhone è vuota.")
+
+    def versions():
+        local = {doc["id"]: doc for doc in local_json("/api/documents") if doc["id"] in document_ids}
+        if set(local) != document_ids:
+            raise ValueError("Sul PC mancano documenti della biblioteca iPhone.")
+        return [local[doc["id"]]["versions"][mode] for doc in remote for mode in doc["versions"]]
+
+    ready = versions()
+    if any(not entry.get("revision") for entry in ready):
+        raise ValueError("Completa prima l’integrale e la sintesi dei documenti sul PC.")
+    if any(entry.get("job") for entry in ready):
+        raise ValueError("Attendi il completamento della coda sul PC prima di sincronizzare.")
+    print(f"Rigenerazione con {choice['voices'][voice]}. Lascia acceso il PC.", flush=True)
+    for key in sorted(document_ids):
+        local_json("/api/regenerate", {"id": key, "voice": voice})
+    last_count = None
+    while True:
+        current = versions()
+        done = sum(entry.get("voice") == voice and not entry.get("job") for entry in current)
+        if done != last_count:
+            print(f"Versioni pronte: {done}/{len(current)}", flush=True)
+            last_count = done
+        if not any(entry.get("job") for entry in current):
+            errors = [entry["error"] for entry in current if entry.get("voice") != voice and entry.get("error")]
+            if done != len(current):
+                raise ValueError(errors[0] if errors else "La rigenerazione è incompleta. Riprova dal PC.")
+            break
+        if local_json("/api/voices")["paused"]:
+            raise ValueError("La coda è in pausa. Riprendila dal PC e rilancia la sincronizzazione a fine rigenerazione.")
+        time.sleep(10)
+
+    def confirm_choice():
+        latest = cloud_json("voices")
+        if not latest.get("saved") or latest.get("voice") != voice:
+            raise ValueError("La voce su iPhone è cambiata durante l’operazione. Rilancia la sincronizzazione.")
+
+    uploaded = {version["cloud_path"]: version["bytes"] for doc in remote for version in doc["versions"].values()}
+    publish(endpoint, already_uploaded=uploaded, document_ids=document_ids, voice=voice, before_catalog=confirm_choice)
 
 
 if __name__ == "__main__":
@@ -155,9 +240,14 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--check"]:
         catalog, files = inventory()
         print(f"{len(catalog['documents'])} documenti, {len(files)} MP3. Intervalli dei capitoli verificati.")
+    elif len(sys.argv) == 3 and sys.argv[1] == "--sync-voice":
+        try:
+            sync_voice(sys.argv[2].rstrip("/"))
+        except (ValueError, RuntimeError, FileNotFoundError) as error:
+            raise SystemExit(str(error)) from None
     elif len(sys.argv) in (2, 4):
         uploaded = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8-sig")) if len(sys.argv) == 4 else None
         workers = max(1, min(20, int(sys.argv[3]))) if len(sys.argv) == 4 else 12
         publish(sys.argv[1].rstrip("/"), workers, uploaded)
     else:
-        raise SystemExit("Uso: publish_audio.py <endpoint> | --check | --hashes")
+        raise SystemExit("Uso: publish_audio.py <endpoint> | --sync-voice <endpoint> | --check | --hashes")

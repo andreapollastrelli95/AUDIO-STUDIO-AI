@@ -10,11 +10,13 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+import wave
 from zipfile import ZipFile
 
 import pymupdf
 
 import audio_studio as studio
+from cloud import publish_audio
 import studio_media as media
 
 SAMPLE = (
@@ -262,6 +264,65 @@ class StudioTests(unittest.TestCase):
                          ("ready", revision, "cosimo", position))
         with self.request(f"/media/{key}/{revision}/0.mp3") as response:
             self.assertEqual(response.read(), b"old audio")
+
+    def test_gemini_clip_returns_playable_wave_and_validates_voice(self):
+        body = {"text": "Diritto amministrativo", "voice": "Kore"}
+        headers = {"X-Audio-Studio": "1", "Content-Type": "application/json"}
+        with patch.object(studio.google_ai, "speech", return_value=(b"\x00\x01" * 24, 24000)) as speech:
+            with self.request("/api/gemini-speech", json.dumps(body).encode(), headers) as response:
+                self.assertEqual(response.headers.get_content_type(), "audio/wav")
+                with wave.open(io.BytesIO(response.read()), "rb") as clip:
+                    self.assertEqual((clip.getframerate(), clip.getnframes()), (24000, 24))
+            speech.assert_called_once_with(body["text"], "Kore")
+        with self.assertRaises(HTTPError) as failure:
+            self.request("/api/gemini-speech", json.dumps(body | {"voice": "Nicola"}).encode(), headers)
+        self.assertEqual(failure.exception.code, 400)
+
+    def test_iphone_sync_uses_saved_cloud_voice_and_published_documents(self):
+        doc_id = "a" * 64
+        old_version = {"status": "ready", "revision": "b" * 16, "voice": "cosimo"}
+        version = old_version.copy()
+        endpoint = "https://studio.supabase.co/functions/v1/library"
+        selected = {"voice": "nicola", "voices": {"nicola": "Nicola"}, "saved": True}
+        remote = [{"id": doc_id, "versions": {"full": {"cloud_path": "old.mp3", "bytes": 200}}}]
+        calls = []
+
+        def local(path, body=None):
+            if path == "/api/health":
+                return {"voice_sync": True}
+            if path == "/api/voices":
+                return {"voice": "giuseppe", "paused": False, "voices": {"nicola": "Nicola"}}
+            if path == "/api/documents":
+                return [{"id": doc_id, "versions": {"full": version}}, {"id": "local-only"}]
+            self.assertEqual(path, "/api/regenerate")
+            calls.append(body)
+            version.update(voice=body["voice"])
+            return {"queued": 1}
+
+        def cloud(url, *_args, **_kwargs):
+            result = selected if url == endpoint + "/voices" else {"documents": remote}
+            return io.BytesIO(json.dumps(result).encode())
+
+        def publish(address, **kwargs):
+            self.assertEqual(address, endpoint)
+            self.assertEqual(kwargs["document_ids"], {doc_id})
+            self.assertEqual(kwargs["voice"], "nicola")
+            self.assertEqual(kwargs["already_uploaded"], {"old.mp3": 200})
+            kwargs["before_catalog"]()
+            selected["voice"] = "orus"
+            with self.assertRaisesRegex(ValueError, "cambiata"):
+                kwargs["before_catalog"]()
+
+        access = Path(self.storage.name) / "cloud-access-test.json"
+        access.write_text(json.dumps({"read": "test-key"}), encoding="utf-8")
+        with patch.object(publish_audio, "ACCESS", access), patch.object(
+            publish_audio, "local_json", side_effect=local,
+        ), patch.object(
+            publish_audio, "request", side_effect=cloud,
+        ), patch.object(publish_audio, "publish", side_effect=publish) as published:
+            publish_audio.sync_voice(endpoint)
+        self.assertEqual(calls, [{"id": doc_id, "voice": "nicola"}])
+        published.assert_called_once()
 
 
 if __name__ == "__main__":

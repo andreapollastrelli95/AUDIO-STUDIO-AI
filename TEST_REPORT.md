@@ -1,5 +1,11 @@
 # Collaudo
 
+## Sincronizzazione iPhone e lettura Gemini
+
+- Su Linux sono passati sei test con documenti sintetici, inclusi la scelta della voce salvata online, il controllo prima di pubblicare il catalogo e la risposta WAV. Il test di riproduzione, Range e offline usa Microsoft Edge su Windows ed è stato saltato.
+- In Chromium con profilo iPhone 13 e servizi simulati sono stati verificati il conteggio per Nicola, il salvataggio della chiave, la domanda all’assistente e la generazione audio della risposta con Kore. La funzione cloud è stata collaudata anche con richieste simulate per autenticazione, cifratura della chiave, chat e formato WAV.
+- La rigenerazione dei materiali privati richiede il PC Windows originale. La verifica con una chiave Gemini reale va eseguita nell’app con la chiave personale.
+
 ## Voci neurali
 
 - Prima delle modifiche sono passati i quattro test locali già presenti. Dopo il cambio di motore sono stati verificati importazione, estrazione, generazione con Giuseppe e riproduzione in Edge, compreso il salvataggio offline.
