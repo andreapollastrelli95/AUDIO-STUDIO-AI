@@ -36,7 +36,7 @@
     if (loading) return loading;
     if (Date.now() < retryAfter) throw new Error("Riconnessione in corso.");
     loading = (async () => {
-      const response = await fetch(window.AudioStudioCloudEndpoint + "/catalog", {
+      const response = await fetch(window.AudioStudioCloudEndpoint + "/catalog?courses=1", {
         method: "POST",
         headers: { "X-Studio-Key": key },
         cache: "no-store",
@@ -62,7 +62,7 @@
           const origin = new URL(window.AudioStudioCloudEndpoint).origin;
           if (!url || new URL(url).origin !== origin) throw new Error("Un audio non è disponibile.");
           const object = { url, total: version.bytes };
-          media[streamPath(doc.id, version.revision, 0)] = { ...object, start: 0, bytes: version.bytes };
+          media[streamPath(doc.id, version.revision, 0)] = { ...object, start: 0, bytes: version.bytes, filename: doc.lesson?.filename };
           for (const track of version.tracks) {
             media[streamPath(doc.id, version.revision, track.id)] = {
               ...object, start: track.offset, bytes: track.bytes,

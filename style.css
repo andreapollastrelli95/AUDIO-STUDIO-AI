@@ -68,6 +68,19 @@ input:not([type=checkbox],[type=range],[type=file]), select { border: 1px solid 
 .track .button { min-height: 36px; padding: 7px 8px; font-size: .77rem; }
 .empty { padding: 30px 20px; border: 1px dashed var(--line); border-radius: 14px; color: var(--muted); text-align: center; }
 progress { width: min(100%, 360px); accent-color: var(--accent); }
+.asl-course > h3 { font-family: Georgia, serif; font-size: 1.65rem; font-weight: 400; margin: 0 0 12px; }
+.asl-course > .muted { margin: 8px 0 3px; }
+.asl-part { --part-color: #b7632c; margin-top: 21px; }
+.asl-part[data-part="economico"] { --part-color: #357565; }
+.asl-part[data-part="acquisti"] { --part-color: #486f9a; }
+.asl-part[data-part="trasversale"] { --part-color: #806293; }
+.asl-part > h4 { border-left: 4px solid var(--part-color); padding-left: 10px; margin: 0 0 9px; }
+.asl-lesson { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; padding: 12px 14px; }
+.asl-info { flex: 1 1 260px; min-width: 0; }
+.asl-info progress { display: block; margin-top: 4px; accent-color: var(--part-color); }
+.asl-completed { color: #295e4b; font-weight: 650; font-size: .79rem; }
+.asl-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.asl-actions .button { min-height: 36px; }
 #feedback { border: 1px solid var(--line); border-radius: 12px; background: var(--paper); padding: 12px 16px; overflow-wrap: anywhere; }
 .error { color: var(--error); }
 #player { position: fixed; z-index: 2; inset: auto 0 0; background: var(--paper); border-top: 1px solid var(--line); box-shadow: 0 -7px 24px #0001; padding: 13px 0 calc(13px + env(safe-area-inset-bottom)); }

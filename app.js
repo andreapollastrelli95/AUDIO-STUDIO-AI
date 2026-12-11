@@ -7,7 +7,14 @@ const stage = {
 };
 const categories = [
   [".docx", "Guide Word"], [".pdf", "MAPPE MENTALI"], [".pptx", "SLIDE PowerPoint"],
-  ["review", "RIPASSO GENERALE"], ["other", "Altri documenti"],
+  ["review", "RIPASSO GENERALE"], ["asl", "ASL"], ["other", "Altri documenti"],
+];
+const aslParts = {
+  sanitario: "I – Diritto sanitario", economico: "II – Area economico-finanziaria",
+  acquisti: "III – Area acquisti", trasversale: "IV – Preparazione trasversale",
+};
+const aslFilters = [
+  ["all", "Tutte le lezioni"], ["economico", "Concorso economico-finanziario"], ["acquisti", "Concorso acquisti"],
 ];
 const versionLabels = { full: "Integrale", summary: "Sintesi" };
 const cloud = window.AudioStudioCloud;
@@ -25,6 +32,8 @@ let lastSaved = 0;
 let uploadDepth = 0;
 let refreshingOffline = false;
 let offlineRetryAt = 0;
+let aslFilter = "all";
+let aslQueue = [];
 
 function readStored(name, fallback) {
   try {
@@ -43,6 +52,7 @@ function store(name, value) {
 }
 
 offline = readStored("offline", {});
+const aslCompleted = new Set(readStored("asl-completed", []));
 
 function node(tag, label = "", css = "") {
   const element = document.createElement(tag);
@@ -92,7 +102,7 @@ function mediaUrl(doc, mode, track) {
 function downloadLink(doc, mode, track, title) {
   const link = node("a", "Scarica", "button");
   link.href = mediaUrl(doc, mode, track) + "?download=1";
-  link.download = title + " - " + versionLabels[mode] + ".mp3";
+  link.download = doc.lesson?.filename || title + " - " + versionLabels[mode] + ".mp3";
   return link;
 }
 
@@ -113,7 +123,7 @@ async function api(path, body, raw = false, name = "") {
 }
 
 function filterMatches(doc, category) {
-  if (doc.collection === "review" || category === "review") return doc.collection === category;
+  if (["review", "asl"].includes(doc.collection) || ["review", "asl"].includes(category)) return doc.collection === category;
   if (category === "other") return !categories.some(([extension]) => extension === doc.extension);
   return category === doc.extension;
 }
@@ -707,17 +717,121 @@ get("assistant-form").addEventListener("submit", async (event) => {
   }
 });
 
+function aslLessons() {
+  return documents.filter((doc) => doc.collection === "asl")
+    .sort((a, b) => a.lesson.number - b.lesson.number);
+}
+
+function aslNumber(doc) {
+  return String(doc.lesson.number).padStart(2, "0");
+}
+
+function aslPosition(doc) {
+  const saved = bestPosition(doc, "full")?.time || 0;
+  return saved >= doc.versions.full.duration - 1 ? 0 : saved;
+}
+
+function updateAslProgress() {
+  const course = get("asl-course");
+  if (!course) return;
+  const lessons = aslLessons();
+  const count = lessons.filter((doc) => aslCompleted.has(doc.id)).length;
+  const status = `${count} di ${lessons.length} lezioni completate · ${Math.round(100 * count / lessons.length)}%`;
+  if (get("asl-status").textContent !== status) get("asl-status").textContent = status;
+  get("asl-total-progress").value = count;
+  for (const card of course.querySelectorAll("[data-lesson-id]")) {
+    const doc = lessons.find((lesson) => lesson.id === card.dataset.lessonId);
+    const current = playing?.doc.id === doc.id;
+    const completed = aslCompleted.has(doc.id);
+    card.querySelector("progress").value = current ? playbackPosition()
+      : completed ? doc.versions.full.duration : aslPosition(doc);
+    card.querySelector(".asl-completed").hidden = !completed;
+    const control = card.querySelector(".asl-play");
+    const label = current && !audio.paused ? "Pausa" : "Ascolta";
+    if (control.textContent !== label) control.textContent = label;
+    control.setAttribute("aria-label", label + " lezione " + aslNumber(doc));
+  }
+}
+
+function makeAslCourse(search) {
+  const course = node("section", "", "asl-course");
+  course.id = "asl-course";
+  course.setAttribute("aria-labelledby", "asl-title");
+  const heading = node("h3", "Corso ASL Viterbo");
+  heading.id = "asl-title";
+  const filters = node("div", "", "filters");
+  filters.setAttribute("aria-label", "Percorsi del corso ASL");
+  for (const [value, name] of aslFilters) {
+    const choice = button(name, () => { aslFilter = value; draw(); });
+    choice.setAttribute("aria-pressed", String(value === aslFilter));
+    filters.append(choice);
+  }
+  const all = aslLessons();
+  const selected = all.filter((doc) => aslFilter === "all" || doc.lesson.competition === "comune" || doc.lesson.competition === aslFilter);
+  const playable = selected.filter((doc) => canPlay(doc, "full"));
+  const start = (doc, seconds) => {
+    aslQueue = playable.map((entry) => entry.id);
+    return play(doc, "full", 0, seconds);
+  };
+  const controls = node("div", "", "card-actions");
+  controls.append(button("Continua ad ascoltare", () => {
+    const previous = playable.find((doc) => doc.id === readStored("asl-current", ""));
+    const next = previous && !aslCompleted.has(previous.id) ? previous
+      : playable.find((doc) => !aslCompleted.has(doc.id) && doc.lesson.number > (previous?.lesson.number || 0))
+        || playable.find((doc) => !aslCompleted.has(doc.id)) || playable[0];
+    return start(next, aslPosition(next));
+  }, true, !playable.length));
+  controls.append(button("Riproduci tutto", () => start(playable[0], 0), false, !playable.length));
+  const status = node("p", "", "muted");
+  status.id = "asl-status";
+  status.setAttribute("aria-live", "polite");
+  const progress = node("progress");
+  progress.id = "asl-total-progress";
+  progress.max = all.length;
+  progress.setAttribute("aria-label", "Avanzamento complessivo del corso ASL");
+  course.append(heading, filters, controls, status, progress);
+  const visible = selected.filter((doc) => (aslNumber(doc) + " " + doc.title).toLocaleLowerCase("it").includes(search));
+  for (const [part, label] of Object.entries(aslParts)) {
+    const lessons = visible.filter((doc) => doc.lesson.part === part);
+    if (!lessons.length) continue;
+    const group = node("section", "", "asl-part");
+    group.dataset.part = part;
+    group.append(node("h4", label));
+    for (const doc of lessons) {
+      const card = node("article", "", "document asl-lesson");
+      card.dataset.lessonId = doc.id;
+      const info = node("div", "", "asl-info");
+      info.append(node("h5", aslNumber(doc) + ". " + doc.title, "doc-title"));
+      const length = node("span", duration(doc.versions.full.duration), "doc-info");
+      const complete = node("span", "Completata", "asl-completed");
+      const bar = node("progress");
+      bar.max = doc.versions.full.duration;
+      bar.setAttribute("aria-label", "Avanzamento lezione " + aslNumber(doc));
+      info.append(length, bar, complete);
+      const actions = node("div", "", "asl-actions");
+      const playButton = button("Ascolta", () => {
+        if (playing?.doc.id === doc.id && !audio.paused) return audio.pause();
+        return start(doc, aslPosition(doc));
+      }, true, !canPlay(doc, "full"));
+      playButton.classList.add("asl-play");
+      actions.append(playButton, audioActions(doc, "full", 0, doc.title));
+      card.append(info, actions);
+      group.append(card);
+    }
+    course.append(group);
+  }
+  if (!visible.length) course.append(node("p", "Nessuna lezione corrisponde alla ricerca.", "empty"));
+  return course;
+}
+
 function draw() {
   const search = get("search").value.trim().toLocaleLowerCase("it");
   const populated = categories.filter(([value]) => documents.some((doc) => filterMatches(doc, value)));
   const filters = populated.length ? populated : categories.slice(0, 3);
   if (!filters.some(([value]) => value === filter)) filter = filters[0][0];
-  const available = documents.filter((doc) => filterMatches(doc, filter) && [
-    doc.title, doc.kind, doc.subject,
-    ...Object.keys(versionLabels).flatMap((mode) => versionFor(doc, mode).tracks.map((track) => track.title)),
-  ].some((value) => value?.toLocaleLowerCase("it").includes(search)));
-  const total = documents.length;
-  const ready = documents.filter((doc) => Object.keys(versionLabels).every((mode) => hasAudio(versionFor(doc, mode)))).length;
+  const library = documents.filter((doc) => doc.collection !== "asl");
+  const total = library.length;
+  const ready = library.filter((doc) => Object.keys(versionLabels).every((mode) => hasAudio(versionFor(doc, mode)))).length;
   if (voiceDialog.open) updateVoiceNote();
   const offlineBytes = Object.values(offline).reduce((sum, size) => sum + size, 0);
   get("counts").textContent = [
@@ -730,6 +844,15 @@ function draw() {
     choice.setAttribute("aria-pressed", String(value === filter));
     return choice;
   }));
+  if (filter === "asl") {
+    get("documents").replaceChildren(makeAslCourse(search));
+    updateAslProgress();
+    return;
+  }
+  const available = library.filter((doc) => filterMatches(doc, filter) && [
+    doc.title, doc.kind, doc.subject,
+    ...Object.keys(versionLabels).flatMap((mode) => versionFor(doc, mode).tracks.map((track) => track.title)),
+  ].some((value) => value?.toLocaleLowerCase("it").includes(search)));
   get("documents").replaceChildren(...(available.length ? available.map(makeCard) : [
     node("p", total ? "Nessun documento corrisponde alla ricerca." :
       cloud ? "Gli audio della biblioteca saranno visibili dopo l’accesso." : "Carica o importa i tuoi documenti per iniziare.", "empty"),
@@ -801,13 +924,13 @@ async function play(doc, mode, id, seconds = 0) {
   if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
   if (offlineCopy) blobUrl = URL.createObjectURL(await offlineCopy.blob());
   const remote = blobUrl ? null : cloud?.playback(version, track);
-  const title = track?.title || versionLabels[mode];
+  const title = doc.lesson ? "Lezione " + aslNumber(doc) : track?.title || versionLabels[mode];
   playing = { doc, mode, id, clip: remote?.clip };
   get("player").hidden = false;
   get("track-title").textContent = title;
   get("document-title").textContent = doc.title;
   get("download").href = blobUrl || path + "?download=1";
-  get("download").download = (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
+  get("download").download = doc.lesson?.filename || (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
   audio.src = blobUrl || remote?.url || path;
   const start = playing.clip?.start || 0;
   if (start > 0 || seconds > 0) audio.currentTime = start + Math.min(seconds, playing.clip?.duration ?? seconds);
@@ -819,10 +942,18 @@ async function play(doc, mode, id, seconds = 0) {
     });
   }
   await audio.play();
+  if (doc.lesson) store("asl-current", doc.id);
 }
 
 function adjacent(direction) {
   if (!playing) return;
+  if (playing.doc.lesson) {
+    const index = aslQueue.indexOf(playing.doc.id);
+    const target = documents.find((doc) => doc.id === aslQueue[index + direction]);
+    if (index < 0 || !target || !canPlay(target, "full")) return false;
+    play(target, "full", 0).catch((error) => report(error.message, true));
+    return true;
+  }
   const target = versionFor(playing.doc, playing.mode).tracks.find((track) => track.id === playing.id + direction);
   if (!target) return false;
   play(playing.doc, playing.mode, target.id).catch((error) => report(error.message, true));
@@ -839,11 +970,13 @@ function renderTime() {
   get("duration").textContent = duration(playbackDuration());
   get("seek").max = playbackDuration();
   get("seek").value = position;
+  if (playing?.doc.lesson) updateAslProgress();
 }
 
 function updatePlayButton() {
   get("toggle").textContent = audio.paused ? "▶" : "❚❚";
   get("toggle").setAttribute("aria-label", audio.paused ? "Riproduci" : "Pausa");
+  if (playing?.doc.lesson) updateAslProgress();
 }
 
 async function upload(files) {
@@ -993,7 +1126,12 @@ audio.addEventListener("timeupdate", () => {
 });
 audio.addEventListener("ended", () => {
   savePosition(true);
-  if (playing?.id) adjacent(1);
+  if (playing?.doc.lesson) {
+    aslCompleted.add(playing.doc.id);
+    store("asl-completed", [...aslCompleted]);
+    updatePlayButton();
+    adjacent(1);
+  } else if (playing?.id) adjacent(1);
 });
 window.addEventListener("pagehide", () => savePosition());
 window.addEventListener("online", () => refresh());
