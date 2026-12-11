@@ -953,6 +953,24 @@ get("rate").addEventListener("change", () => {
 audio.addEventListener("durationchange", renderTime);
 audio.addEventListener("play", updatePlayButton);
 audio.addEventListener("pause", () => { updatePlayButton(); savePosition(true); });
+audio.addEventListener("error", async () => {
+  const interrupted = playing;
+  if (!interrupted || !cloud || !online) return;
+  const previous = versionFor(interrupted.doc, interrupted.mode).revision;
+  const seconds = playbackPosition() || bestPosition(interrupted.doc, interrupted.mode)?.time || 0;
+  await refresh(true);
+  if (!online || playing !== interrupted) return;
+  const updated = documents.find((doc) => doc.id === interrupted.doc.id);
+  if (!updated || versionFor(updated, interrupted.mode).revision === previous) {
+    report("La traccia audio è temporaneamente indisponibile.", true);
+    return;
+  }
+  try {
+    await play(updated, interrupted.mode, interrupted.id, seconds);
+  } catch {
+    report("È disponibile la nuova versione. Tocca Riproduci per continuare.");
+  }
+});
 audio.addEventListener("timeupdate", () => {
   renderTime();
   if (playing?.clip && !audio.paused && playbackPosition() >= playbackDuration()) {
