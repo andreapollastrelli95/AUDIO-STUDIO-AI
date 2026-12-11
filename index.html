@@ -114,7 +114,7 @@
         <option value="summary">Sintesi</option>
       </select>
       <label class="checkbox" id="ai-option"><input type="checkbox" id="use-ai"> Usa Gemini per questa sintesi e consenti l’invio del materiale</label>
-      <p class="muted" id="voice-error" hidden>La voce maschile italiana non è disponibile.</p>
+      <p class="muted" id="voice-error" hidden>Configura la chiave Gemini in Assistente AI per usare Orus.</p>
       <div class="dialog-actions">
         <button id="cancel" type="button" class="button">Annulla</button>
         <button id="convert-start" class="button primary">Genera MP3</button>
@@ -139,17 +139,11 @@
       <form method="dialog"><button class="button" aria-label="Chiudi impostazioni voce">Chiudi</button></form>
     </div>
     <p id="voice-feedback" class="muted" role="status"></p>
-    <form id="voice-form" hidden>
-      <label for="preferred-voice">Voce preferita</label>
-      <select id="preferred-voice" required></select>
-      <p class="muted" id="voice-note"></p>
-      <div class="card-actions">
-        <button class="button primary">Salva voce</button>
-        <button class="button" id="pause-queue" type="button" hidden>Pausa coda</button>
-        <button class="button" id="regenerate-library" type="button" hidden>Rigenera tutta la biblioteca</button>
-      </div>
-    </form>
-    <div id="voice-previews" class="voice-previews"></div>
+    <p class="muted" id="voice-note"></p>
+    <div class="card-actions">
+      <button class="button" id="pause-queue" type="button" hidden>Pausa coda</button>
+      <button class="button" id="regenerate-library" type="button" hidden>Rigenera tutta la biblioteca con Orus</button>
+    </div>
   </dialog>
   <dialog id="assistant" class="studio-dialog" aria-labelledby="assistant-heading">
     <div class="dialog-heading">
@@ -180,14 +174,8 @@
       </div>
     </form>
     <details class="google-panel" id="gemini-voices">
-      <summary>Voci Gemini</summary>
+      <summary>Leggi con Orus · Gemini</summary>
       <form id="gemini-speech-form">
-        <label for="gemini-voice">Voce</label>
-        <select id="gemini-voice">
-          <option value="Orus">Orus</option>
-          <option value="Charon">Charon</option>
-          <option value="Kore">Kore</option>
-        </select>
         <label for="gemini-text">Testo da leggere</label>
         <textarea id="gemini-text" rows="3" maxlength="3000" required></textarea>
         <div class="card-actions">

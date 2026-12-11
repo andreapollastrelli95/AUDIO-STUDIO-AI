@@ -6,6 +6,7 @@
   const validKey = (value) => /^[a-f0-9]{64}$/.test(value || "");
   let key = localStorage.getItem(storageKey);
   let snapshot = null;
+  let catalogLoadedAt = 0;
   let loading = null;
   let retryAfter = 0;
   let invalidKey = false;
@@ -29,7 +30,9 @@
       return [];
     }
     if (!navigator.onLine) throw new Error("Connessione assente.");
-    if (snapshot && Date.now() < snapshot.expiresAt - 5 * 60 * 1000) return snapshot.documents;
+    if (snapshot && Date.now() < Math.min(snapshot.expiresAt - 5 * 60 * 1000, catalogLoadedAt + 60_000)) {
+      return snapshot.documents;
+    }
     if (loading) return loading;
     if (Date.now() < retryAfter) throw new Error("Riconnessione in corso.");
     loading = (async () => {
@@ -54,6 +57,7 @@
       const media = {};
       for (const doc of result.documents) {
         for (const version of Object.values(doc.versions)) {
+          if (version.voice !== "orus") continue;
           const url = result.urls[version.cloud_path];
           const origin = new URL(window.AudioStudioCloudEndpoint).origin;
           if (!url || new URL(url).origin !== origin) throw new Error("Un audio non è disponibile.");
@@ -69,6 +73,7 @@
       await navigator.serviceWorker.ready;
       await (await caches.open(registry)).put(registryUrl, Response.json(media));
       snapshot = result;
+      catalogLoadedAt = Date.now();
       access().hidden = true;
       feedback().textContent = "";
       return result.documents;
@@ -87,6 +92,7 @@
     scope: base.pathname,
     mediaUrl: (doc, revision, track) => streamPath(doc, revision, track),
     playback(version, track) {
+      if (version.voice !== "orus") return null;
       const url = snapshot?.urls[version.cloud_path];
       if (!url) return null;
       if (!track) return { url };

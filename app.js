@@ -167,7 +167,11 @@ function audioActions(doc, mode, id, title) {
 }
 
 function canPlay(doc, mode, track = 0) {
-  return Boolean(versionFor(doc, mode).revision && (online || offline[mediaUrl(doc, mode, track)]));
+  return isOrus(versionFor(doc, mode)) && (online || Boolean(offline[mediaUrl(doc, mode, track)]));
+}
+
+function isOrus(version) {
+  return Boolean(version.revision && version.voice === "orus");
 }
 
 async function remove(doc) {
@@ -202,7 +206,7 @@ function versionDetails(doc, mode) {
   const section = node("section", "", "audio-version");
   section.append(node("h3", label));
   const actions = node("div", "", "card-actions");
-  if (version.revision) {
+  if (isOrus(version)) {
     actions.append(audioActions(doc, mode, 0, doc.title));
     const position = bestPosition(doc, mode);
     if (position?.time > 0) {
@@ -227,7 +231,7 @@ function versionDetails(doc, mode) {
   }
   if (version.error) section.append(node("p", version.error, "error"));
   if (version.warning) section.append(node("p", version.warning, "muted"));
-  for (const track of version.tracks) {
+  for (const track of isOrus(version) ? version.tracks : []) {
     const item = node("div", "", "track");
     const controls = node("div", "", "track-buttons");
     controls.append(button("Ascolta", () => play(doc, mode, track.id), false, !canPlay(doc, mode, track.id)));
@@ -262,7 +266,9 @@ function makeCard(doc) {
     );
     action.append(start, node(
       "small",
-      version.revision ? duration(version.duration) + " · MP3" : stage[version.status],
+      isOrus(version) ? duration(version.duration) + " · Orus" :
+        isPending(version) ? "Orus in preparazione" :
+          version.revision ? "Da rigenerare con Orus" : stage[version.status],
       version.status === "error" ? "error" : "muted",
     ));
     playActions.append(action);
@@ -283,7 +289,7 @@ function makeCard(doc) {
     const pending = Object.keys(versionLabels).some((mode) => isPending(versionFor(doc, mode)));
     actions.append(button("Modifica", () => showEditor(doc)));
     if (Object.keys(versionLabels).some((mode) => versionFor(doc, mode).revision)) {
-      actions.append(button("Rigenera audio con la nuova voce", () => regenerate({ id: doc.id }), false, pending));
+      actions.append(button("Rigenera audio con Orus", () => regenerate({ id: doc.id }), false, pending));
     }
     actions.append(button("Elimina", () => remove(doc), false, pending));
     body.append(actions);
@@ -296,12 +302,11 @@ function makeCard(doc) {
 
 async function regenerate(target) {
   const settings = await api("/api/voices");
-  const label = settings.voices[settings.voice];
-  if (!label) throw new Error("Seleziona una voce disponibile in Impostazioni voce.");
+  if (!settings.voices.orus) throw new Error("Configura la chiave Gemini in Assistente AI per usare Orus.");
   const action = target.all ? "Rigenerare tutta la biblioteca" : "Rigenerare l’integrale e la sintesi di questo documento";
-  if (!window.confirm(action + " con " + label + "?")) return;
+  if (!window.confirm(action + " con Orus?")) return;
   const result = await api("/api/regenerate", target);
-  report(result.queued ? result.queued + " versioni aggiunte alla coda." : "Gli audio disponibili usano già la voce scelta o sono in coda.");
+  report(result.queued ? result.queued + " versioni aggiunte alla coda." : "Gli audio disponibili usano già Orus o sono in coda.");
   await refresh();
   return result;
 }
@@ -309,81 +314,26 @@ async function regenerate(target) {
 let voicePreferences = null;
 const voiceDialog = get("voice-settings");
 const voiceFeedback = get("voice-feedback");
-const previews = get("voice-previews");
-
-function showVoiceChoice(settings) {
-  const picker = get("preferred-voice");
-  picker.replaceChildren();
-  for (const [id, label] of Object.entries(settings.voices)) {
-    const option = node("option", label);
-    option.value = id;
-    picker.append(option);
-  }
-  picker.value = settings.voice;
-  updateVoiceNote(settings.voice);
-  get("pause-queue").hidden = Boolean(cloud);
-  get("pause-queue").textContent = settings.paused ? "Riprendi coda" : "Pausa coda";
-  get("regenerate-library").hidden = Boolean(cloud);
-  get("voice-form").hidden = !picker.options.length;
-  previews.replaceChildren();
-  for (const sample of settings.samples) {
-    if (!sample.url) continue;
-    const item = node("section", "", "voice-preview");
-    const label = node("strong", sample.label + " · " + duration(sample.seconds));
-    const preview = node("audio");
-    preview.controls = true;
-    preview.preload = "none";
-    preview.src = sample.url;
-    preview.setAttribute("aria-label", sample.label);
-    preview.addEventListener("play", () => {
-      audio.pause();
-      previews.querySelectorAll("audio").forEach((other) => { if (other !== preview) other.pause(); });
-    });
-    item.append(label, preview);
-    previews.append(item);
-  }
-}
-
-function updateVoiceNote(voice) {
-  const note = get("voice-note");
-  if (!cloud) {
-    note.textContent = "Microsoft e Gemini elaborano il testo online. Nicola genera l’audio sul PC.";
-    return;
-  }
-  const versions = documents.flatMap((doc) => Object.values(doc.versions));
-  const matching = versions.filter((version) => version.voice === voice).length;
-  const label = voicePreferences.voices[voice]?.split(" · ")[0] || "la voce salvata";
-  note.textContent = `${matching} di ${versions.length} versioni audio con ${label}. ` +
-    (matching < versions.length ? "Sul PC, avvia Aggiorna audio iPhone per rigenerare e pubblicare gli MP3." : "");
+function updateVoiceNote() {
+  const versions = documents.flatMap((doc) => Object.values(doc.versions)).filter((version) => version.revision);
+  const matching = versions.filter(isOrus).length;
+  const instructions = matching < versions.length && cloud
+    ? " Sul PC, avvia Aggiorna audio iPhone per rigenerare e pubblicare gli MP3." : "";
+  get("voice-note").textContent = `Voce: Orus · Google Gemini. ${matching} di ${versions.length} versioni audio disponibili.` + instructions;
 }
 
 get("open-voices").addEventListener("click", async () => {
-  get("voice-form").hidden = true;
-  voiceFeedback.textContent = "Caricamento delle voci…";
+  updateVoiceNote();
+  voiceFeedback.textContent = "";
   voiceDialog.showModal();
+  if (cloud) return;
   try {
     voicePreferences = await api("/api/voices");
-    showVoiceChoice(voicePreferences);
-    voiceFeedback.textContent = voicePreferences.samples.length ? "" : "Anteprime non disponibili.";
+    get("pause-queue").hidden = false;
+    get("pause-queue").textContent = voicePreferences.paused ? "Riprendi coda" : "Pausa coda";
+    get("regenerate-library").hidden = false;
   } catch (error) {
     voiceFeedback.textContent = error.message;
-  }
-});
-
-voiceDialog.addEventListener("close", () => previews.replaceChildren());
-get("voice-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const save = event.submitter;
-  save.disabled = true;
-  try {
-    const settings = await api("/api/voices", { voice: get("preferred-voice").value });
-    voicePreferences = { ...voicePreferences, ...settings };
-    updateVoiceNote(voicePreferences.voice);
-    voiceFeedback.textContent = "Voce preferita salvata.";
-  } catch (error) {
-    voiceFeedback.textContent = error.message;
-  } finally {
-    save.disabled = false;
   }
 });
 
@@ -523,7 +473,7 @@ get("gemini-speech-form").addEventListener("submit", async (event) => {
   clearSpeech();
   speechFeedback.textContent = "Gemini sta generando l’audio…";
   try {
-    const blob = await api("/api/gemini-speech", { text, voice: get("gemini-voice").value });
+    const blob = await api("/api/gemini-speech", { text, voice: "Orus" });
     if (session !== speechSession) return;
     speechUrl = URL.createObjectURL(blob);
     speechClip.src = speechUrl;
@@ -595,7 +545,8 @@ function draw() {
     ...Object.keys(versionLabels).flatMap((mode) => versionFor(doc, mode).tracks.map((track) => track.title)),
   ].some((value) => value?.toLocaleLowerCase("it").includes(search)));
   const total = documents.length;
-  const ready = documents.filter((doc) => Object.keys(versionLabels).every((mode) => versionFor(doc, mode).revision)).length;
+  const ready = documents.filter((doc) => Object.keys(versionLabels).every((mode) => isOrus(versionFor(doc, mode)))).length;
+  if (voiceDialog.open) updateVoiceNote();
   const offlineBytes = Object.values(offline).reduce((sum, size) => sum + size, 0);
   get("counts").textContent = [
     total + (total === 1 ? " documento" : " documenti"),
@@ -662,6 +613,7 @@ function savePosition(send = false) {
 }
 
 async function play(doc, mode, id, seconds = 0) {
+  if (!canPlay(doc, mode, id)) throw new Error("Questa versione con Orus non è ancora disponibile.");
   const version = versionFor(doc, mode);
   const track = version.tracks.find((item) => item.id === id);
   if (id !== 0 && !track) return;
