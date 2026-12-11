@@ -62,7 +62,7 @@
           const origin = new URL(window.AudioStudioCloudEndpoint).origin;
           if (!url || new URL(url).origin !== origin) throw new Error("Un audio non è disponibile.");
           const object = { url, total: version.bytes };
-          media[streamPath(doc.id, version.revision, 0)] = { ...object, start: 0, bytes: version.bytes, filename: doc.lesson?.filename };
+          media[streamPath(doc.id, version.revision, 0)] = { ...object, start: 0, bytes: version.bytes };
           for (const track of version.tracks) {
             media[streamPath(doc.id, version.revision, track.id)] = {
               ...object, start: track.offset, bytes: track.bytes,
@@ -101,6 +101,13 @@
         url,
         clip: { start: (track.offset - audioOffset) * secondsPerByte, duration: track.bytes * secondsPerByte },
       };
+    },
+    downloadUrl(version, filename) {
+      const signed = snapshot?.urls[version.cloud_path];
+      if (!signed) return null;
+      const url = new URL(signed);
+      url.searchParams.set("download", filename);
+      return url.href;
     },
     async api(path, body) {
       if (path === "/api/documents") return catalog();

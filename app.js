@@ -99,9 +99,15 @@ function mediaUrl(doc, mode, track) {
   return cloud ? cloud.mediaUrl(doc.id, revision, track) : "/media/" + doc.id + "/" + revision + "/" + track + ".mp3";
 }
 
+function downloadUrl(doc, mode, track) {
+  const filename = doc.lesson?.filename;
+  return (filename && cloud?.downloadUrl(versionFor(doc, mode), filename)) || mediaUrl(doc, mode, track) + "?download=1";
+}
+
 function downloadLink(doc, mode, track, title) {
   const link = node("a", "Scarica", "button");
-  link.href = mediaUrl(doc, mode, track) + "?download=1";
+  link.href = downloadUrl(doc, mode, track);
+  link.referrerPolicy = "no-referrer";
   link.download = doc.lesson?.filename || title + " - " + versionLabels[mode] + ".mp3";
   return link;
 }
@@ -911,8 +917,8 @@ async function play(doc, mode, id, seconds = 0) {
   if (!canPlay(doc, mode, id)) throw new Error("Questa versione audio non è ancora disponibile.");
   const version = versionFor(doc, mode);
   if (doc.lesson && playing?.doc.id === doc.id && playing.doc.versions.full.revision === version.revision
-      && !audio.error && audio.readyState >= HTMLMediaElement.HAVE_METADATA) {
-    seekTo(seconds);
+      && !audio.error) {
+    audio.currentTime = audio.readyState ? Math.min(playbackDuration(), seconds) : seconds;
     await audio.play();
     store("asl-current", doc.id);
     return;
@@ -936,7 +942,7 @@ async function play(doc, mode, id, seconds = 0) {
   get("player").hidden = false;
   get("track-title").textContent = title;
   get("document-title").textContent = doc.title;
-  get("download").href = blobUrl || path + "?download=1";
+  get("download").href = blobUrl || downloadUrl(doc, mode, id);
   get("download").download = doc.lesson?.filename || (track?.title || doc.title) + " - " + versionLabels[mode] + ".mp3";
   audio.src = blobUrl || remote?.url || path;
   const start = playing.clip?.start || 0;

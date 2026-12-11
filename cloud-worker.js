@@ -34,8 +34,7 @@ async function cloudAudio(request, base) {
   const status = range ? 206 : 200;
   if (range) headers.set("Content-Range", "bytes " + first + "-" + end + "/" + item.bytes);
   if (address.searchParams.get("download") === "1") {
-    const filename = /^ASL_\d{2}_[A-Za-z0-9_]+\.mp3$/.test(item.filename) ? item.filename : "audio-studio.mp3";
-    headers.set("Content-Disposition", `attachment; filename="${filename}"`);
+    headers.set("Content-Disposition", 'attachment; filename="audio-studio.mp3"');
   }
   if (request.method === "HEAD") return new Response(null, { status, headers });
 
