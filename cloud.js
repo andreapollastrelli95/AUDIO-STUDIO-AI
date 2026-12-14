@@ -36,7 +36,7 @@
     if (loading) return loading;
     if (Date.now() < retryAfter) throw new Error("Riconnessione in corso.");
     loading = (async () => {
-      const response = await fetch(window.AudioStudioCloudEndpoint + "/catalog?courses=1&residual=1", {
+      const response = await fetch(window.AudioStudioCloudEndpoint + "/catalog?courses=1&residual=1&study=1", {
         method: "POST",
         headers: { "X-Studio-Key": key },
         cache: "no-store",
@@ -90,6 +90,9 @@
 
   window.AudioStudioCloud = {
     scope: base.pathname,
+    studyUrl(id, revision, filename) {
+      return snapshot?.urls["study/" + id + "/" + revision + "/" + filename];
+    },
     mediaUrl: (doc, revision, track) => streamPath(doc, revision, track),
     playback(version, track) {
       const url = snapshot?.urls[version.cloud_path];

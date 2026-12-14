@@ -97,11 +97,13 @@ function versionFor(doc, mode) {
 }
 
 function mediaUrl(doc, mode, track) {
+  if (doc.studyAudio) return doc.studyAudio.path;
   const revision = versionFor(doc, mode).revision;
   return cloud ? cloud.mediaUrl(doc.id, revision, track) : "/media/" + doc.id + "/" + revision + "/" + track + ".mp3";
 }
 
 function downloadUrl(doc, mode, track) {
+  if (doc.studyAudio) return doc.studyAudio.url || doc.studyAudio.path;
   const filename = doc.lesson?.filename || doc.recording?.filename;
   return (filename && cloud?.downloadUrl(versionFor(doc, mode), filename)) || mediaUrl(doc, mode, track) + "?download=1";
 }
@@ -218,7 +220,7 @@ function audioActions(doc, mode, id, title) {
         delete offline[path];
         report("Copia offline rimossa.");
       } else {
-        const response = await fetch(path);
+        const response = await fetch(doc.studyAudio?.url || path);
         if (!response.ok) throw new Error("Audio non disponibile per il download.");
         const blob = await response.blob();
         await cache.put(path, new Response(blob, {headers: {"Content-Type": "audio/mpeg"}}));
@@ -310,6 +312,7 @@ function versionDetails(doc, mode) {
     const controls = node("div", "", "track-buttons");
     controls.append(button("Ascolta", () => play(doc, mode, track.id), false, !canPlay(doc, mode, track.id)));
     controls.append(audioActions(doc, mode, track.id, track.title));
+    if (window.studyTools) controls.append(window.studyTools.star(doc, mode, track.id, track.title));
     if (online && !cloud && !pending) controls.append(button("Rinomina", () => showEditor(doc, mode, track)));
     const copy = offline[mediaUrl(doc, mode, track.id)] ? " · Offline" : "";
     item.append(node("span", track.title + " · " + duration(track.duration) + copy, "track-label"), controls);
@@ -346,6 +349,7 @@ function makeCard(doc) {
     playActions.append(action);
   }
   header.append(playActions);
+  if (window.studyTools) window.studyTools.actions(doc, playActions);
   card.append(header);
 
   const details = node("details", "", "document-details");
@@ -823,6 +827,7 @@ function makeAslCourse(search) {
       }, true, !canPlay(doc, "full"));
       playButton.classList.add("asl-play");
       actions.append(playButton, audioActions(doc, "full", 0, doc.title));
+      if (window.studyTools) actions.append(window.studyTools.star(doc, "full", 0, doc.title));
       card.append(info, actions);
       group.append(card);
     }
@@ -869,6 +874,10 @@ function makeResidualCard(doc) {
   }, true, !canPlay(doc, "full"));
   playButton.classList.add("residual-play");
   actions.append(playButton, audioActions(doc, "full", 0, doc.title));
+  if (window.studyTools) {
+    actions.append(window.studyTools.star(doc, "full", 0, doc.title));
+    if (doc.recording.mode === "MAPPA_MENTALE") actions.append(button("🧠 Mappa mentale", () => window.studyTools.open(doc, "mappa")));
+  }
   card.append(info, actions);
   if (doc.recording.markers.length) {
     const index = node("details", "", "residual-index");
@@ -883,6 +892,7 @@ function makeResidualCard(doc) {
       const jump = button(duration(marker.time) + " · " + marker.title,
         () => play(doc, "full", 0, marker.time), false, !canPlay(doc, "full"));
       row.append(jump);
+      if (window.studyTools) row.append(window.studyTools.starItem({id: doc.id, mode: "full", track: 0, marker: marker.title}, marker.title));
       markers.append(row);
     }
     index.append(node("summary", doc.recording.mode === "INTEGRALE" ? "Vai a un capitolo" : "Vai a una mappa"), markers);
@@ -914,6 +924,7 @@ function makeResidualSection(search) {
 }
 
 function draw() {
+  get("master-study").hidden = !documents.some((doc) => doc.collection === "review");
   const search = get("search").value.trim().toLocaleLowerCase("it");
   const populated = categories.filter(([value]) => documents.some((doc) => filterMatches(doc, value)));
   const filters = populated.length ? populated : categories.slice(0, 3);
@@ -998,7 +1009,7 @@ function savePosition(send = false) {
   if (!playing || !Number.isFinite(audio.duration)) return;
   const saved = { track: playing.id, time: playbackPosition(), saved: Date.now() / 1000 };
   store("position-" + playing.doc.id + "-" + playing.mode, saved);
-  if (send && online && !cloud) api("/api/documents/" + playing.doc.id + "/edit", { mode: playing.mode, position: saved }).catch(() => {});
+  if (send && online && !cloud && !playing.doc.studyAudio) api("/api/documents/" + playing.doc.id + "/edit", { mode: playing.mode, position: saved }).catch(() => {});
 }
 
 async function play(doc, mode, id, seconds = 0) {
@@ -1020,12 +1031,14 @@ async function play(doc, mode, id, seconds = 0) {
     blobUrl = "";
   }
   const savedPath = cachedMediaPath(doc, mode, id);
-  const offlineCopy = !online && offline[savedPath] && "caches" in window
-    ? await (await caches.open(offlineCache)).match(savedPath) : null;
+  const offlineCopy = !online && offline[savedPath]
+    ? doc.studyAudio ? await window.studyTools.savedFile(savedPath)
+      : await (await caches.open(offlineCache)).match(savedPath) : null;
   if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
-  if (offlineCopy) blobUrl = URL.createObjectURL(await offlineCopy.blob());
-  const remote = blobUrl ? null : cloud?.playback(version, track);
-  const title = doc.lesson ? "Lezione " + aslNumber(doc) : track?.title || (doc.recording ? doc.title : versionLabels[mode]);
+  const cachedAudio = offlineCopy ? new Uint8Array(await offlineCopy.arrayBuffer()) : null;
+  if (cachedAudio) blobUrl = URL.createObjectURL(new Blob([cachedAudio], {type: "audio/mpeg"}));
+  const remote = blobUrl ? null : doc.studyAudio || cloud?.playback(version, track);
+  const title = doc.studyAudio ? doc.title : doc.lesson ? "Lezione " + aslNumber(doc) : track?.title || (doc.recording ? doc.title : versionLabels[mode]);
   playing = { doc, mode, id, clip: remote?.clip };
   get("player").hidden = false;
   get("track-title").textContent = title;
@@ -1043,7 +1056,17 @@ async function play(doc, mode, id, seconds = 0) {
       artwork: [{ src: new URL("./icon-512.png", location.href).href, sizes: "512x512", type: "image/png" }],
     });
   }
-  await audio.play();
+  const current = playing;
+  try {
+    await audio.play();
+  } catch (error) {
+    if (!doc.studyAudio || !cachedAudio || playing !== current || !navigator.serviceWorker?.controller
+        || error.name !== "NotSupportedError") throw error;
+    audio.src = savedPath + "?offline=1";
+    if (seconds > 0) audio.currentTime = seconds;
+    audio.playbackRate = Number(get("rate").value);
+    await audio.play();
+  }
   if (doc.lesson) store("asl-current", doc.id);
 }
 
@@ -1240,6 +1263,7 @@ audio.addEventListener("timeupdate", () => {
 });
 audio.addEventListener("ended", () => {
   savePosition(true);
+  if (window.studyTools?.ended()) return;
   if (playing?.doc.lesson) {
     aslCompleted.add(playing.doc.id);
     store("asl-completed", [...aslCompleted]);

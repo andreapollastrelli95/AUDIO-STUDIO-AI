@@ -15,6 +15,7 @@
   <script defer src="./cloud-config.js"></script>
   <script defer src="./cloud.js"></script>
   <script defer src="./app.js"></script>
+  <script defer src="./percorsi.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -54,10 +55,13 @@
     </section>
     <p id="feedback" aria-live="polite" hidden></p>
     <nav class="studio-tools" aria-label="Strumenti di studio">
+      <button id="master-study" class="button primary" type="button" hidden>⭐ SUPER RIPASSO MASTER</button>
+      <button id="saved-study" class="button" type="button">⭐ I miei punti da rivedere</button>
       <button id="open-assistant" class="button primary" type="button">Assistente AI</button>
       <button id="open-voices" class="button" type="button">Impostazioni voce</button>
       <button id="online-upload" class="button" type="button" hidden>Carica e genera MP3</button>
     </nav>
+    <section id="study-view" aria-label="Percorso di studio" tabindex="-1" hidden></section>
     <input id="online-file" type="file" accept=".docx,.pdf,.pptx,.txt,.png,.jpg,.jpeg,.webp" hidden>
     <section id="online-queue" aria-labelledby="online-queue-title" hidden>
       <h2 id="online-queue-title">Coda MP3</h2>
