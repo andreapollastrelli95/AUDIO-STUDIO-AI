@@ -1253,6 +1253,7 @@ audio.addEventListener("error", async () => {
 audio.addEventListener("timeupdate", () => {
   renderTime();
   if (playing?.clip && !audio.paused && playbackPosition() >= playbackDuration()) {
+    if (window.studyTools?.ended(true)) return;
     if (!adjacent(1)) audio.pause();
     return;
   }

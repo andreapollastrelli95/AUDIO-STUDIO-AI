@@ -340,8 +340,9 @@
       button("📊 PowerPoint Master", () => open(doc, "slide"), false, !material(doc, "slide")));
     panel.append(controls);
   };
-  window.studyTools = { actions, star, starItem, open, savedFile, ended() {
+  window.studyTools = { actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
     if (!active?.playlist || !playing || playing.doc.id !== active.doc.id || playing.id !== active.track || playing.mode !== active.mode) return false;
+    if (stopAtBoundary) audio.pause();
     nextSaved(); return true;
   }};
   audio.addEventListener("timeupdate", progress);

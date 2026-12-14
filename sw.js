@@ -2,13 +2,61 @@ const CLOUD_SITE = true;
 if (CLOUD_SITE) importScripts("./cloud-worker.js");
 const BASE = new URL(self.registration.scope);
 const PREFIX = "audio-studio-shell:" + BASE.pathname + ":";
-const SHELL = PREFIX + "v20";
+const SHELL = PREFIX + "v21";
 const files = ["./", "style.css", "app.js", "percorsi.js", "manifest.webmanifest", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"];
 if (CLOUD_SITE) files.push("cloud.js", "cloud-worker.js", "cloud-config.js");
 const ASSETS = files.map((name) => new URL(name, BASE).href);
 
+function shellDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(PREFIX + "riserva", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("file");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => resolve(request.result);
+  });
+}
+
+async function saveShell() {
+  const cache = await caches.open(SHELL);
+  const entries = await Promise.all(ASSETS.map(async url => {
+    const response = await fetch(new Request(url, {cache: "reload"}));
+    if (!response.ok) throw new Error("File dell’app non disponibile");
+    const bytes = await response.arrayBuffer();
+    const type = response.headers.get("Content-Type");
+    await cache.put(url, new Response(bytes, {headers: {"Content-Type": type}}));
+    return [url, {bytes, type}];
+  }));
+  if (!self.indexedDB) return;
+  const db = await shellDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("file", "readwrite");
+      for (const [url, data] of entries) tx.objectStore("file").put(data, SHELL + url);
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+}
+
+async function shellResponse(url, request) {
+  const cached = await (await caches.open(SHELL)).match(url);
+  if (cached) return cached;
+  if (self.indexedDB) {
+    const db = await shellDatabase();
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const get = db.transaction("file").objectStore("file").get(SHELL + url);
+        get.onsuccess = () => resolve(get.result);
+        get.onerror = () => reject(get.error);
+      });
+      if (data) return new Response(data.bytes, {headers: {"Content-Type": data.type}});
+    } finally { db.close(); }
+  }
+  return fetch(request);
+}
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(saveShell().then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -59,7 +107,13 @@ self.addEventListener("fetch", (event) => {
   }
   if (CLOUD_SITE && ["GET", "HEAD"].includes(event.request.method) && url.pathname.startsWith(BASE.pathname + "cloud-audio/")) {
     event.respondWith(cloudAudio(event.request, BASE));
-  } else if (event.request.method === "GET" && ASSETS.includes(url.origin + url.pathname)) {
-    event.respondWith(fetch(event.request).catch(async () => (await caches.open(SHELL)).match(url.origin + url.pathname)));
+  } else if (event.request.method === "GET") {
+    const path = url.origin + url.pathname;
+    const home = event.request.mode === "navigate" &&
+      (url.pathname === BASE.pathname || url.pathname === BASE.pathname + "index.html");
+    const asset = home ? BASE.href : path;
+    if (ASSETS.includes(asset)) {
+      event.respondWith(shellResponse(asset, event.request));
+    }
   }
 });
