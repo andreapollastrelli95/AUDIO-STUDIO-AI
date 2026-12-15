@@ -2,7 +2,7 @@ const CLOUD_SITE = true;
 if (CLOUD_SITE) importScripts("./cloud-worker.js");
 const BASE = new URL(self.registration.scope);
 const PREFIX = "audio-studio-shell:" + BASE.pathname + ":";
-const SHELL = PREFIX + "v22";
+const SHELL = PREFIX + "v23";
 const files = ["./", "style.css", "app.js", "percorsi.js", "manifest.webmanifest", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"];
 if (CLOUD_SITE) files.push("cloud.js", "cloud-worker.js", "cloud-config.js");
 const ASSETS = files.map((name) => new URL(name, BASE).href);
@@ -59,10 +59,29 @@ self.addEventListener("install", (event) => {
   event.waitUntil(saveShell().then(() => self.skipWaiting()));
 });
 
+async function pruneShell() {
+  if (!self.indexedDB) return;
+  const db = await shellDatabase();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("file", "readwrite");
+      const cursor = tx.objectStore("file").openCursor();
+      cursor.onsuccess = () => {
+        const entry = cursor.result;
+        if (!entry) return;
+        if (entry.key.startsWith(PREFIX) && !entry.key.startsWith(SHELL + BASE.origin)) entry.delete();
+        entry.continue();
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+}
+
 self.addEventListener("activate", (event) => {
   event.waitUntil(caches.keys().then((keys) => Promise.all(
     keys.filter((key) => key.startsWith(PREFIX) && key !== SHELL).map((key) => caches.delete(key)),
-  )).then(() => self.clients.claim()));
+   )).then(() => pruneShell().catch(() => {})).then(() => self.clients.claim()));
 });
 
 async function offlineStudy(request, url) {
@@ -100,7 +119,7 @@ async function offlineStudy(request, url) {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== BASE.origin) return;
-  if (url.searchParams.has("offline") && url.pathname.startsWith(BASE.pathname + (CLOUD_SITE ? "cloud-study/" : "study/"))
+  if (url.searchParams.has("offline") && (CLOUD_SITE ? ["cloud-study/", "cloud-audio/"] : ["study/", "media/"]).some(prefix => url.pathname.startsWith(BASE.pathname + prefix))
       && url.pathname.endsWith(".mp3") && ["GET", "HEAD"].includes(event.request.method)) {
     event.respondWith(offlineStudy(event.request, url));
     return;

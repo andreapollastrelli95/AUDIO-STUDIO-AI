@@ -193,9 +193,16 @@ async function refreshOfflineRevisions() {
         if (!response.ok || !response.headers.get("Content-Type")?.startsWith("audio/mpeg") || size <= 0) {
           throw new Error("La nuova copia offline non è disponibile.");
         }
-        await cache.put(next, response);
+        if (window.indexedDB && window.studyTools) {
+          const bytes = await response.arrayBuffer();
+          if (bytes.byteLength !== size) throw new Error("Audio incompleto.");
+          await window.studyTools.storedFile(next, {bytes, type: "audio/mpeg"});
+        } else {
+          await cache.put(next, response);
+        }
         offline[next] = size;
       }
+      await window.studyTools?.storedFile(path, null, true);
       await cache.delete(path);
       delete offline[path];
       store("offline", offline);
@@ -208,6 +215,26 @@ async function refreshOfflineRevisions() {
   }
 }
 
+async function saveAudio(doc, mode, id) {
+  const path = mediaUrl(doc, mode, id);
+  const response = await fetch(doc.studyAudio?.url || path);
+  if (!response.ok || !response.headers.get("Content-Type")?.startsWith("audio/mpeg")) {
+    throw new Error("Audio non disponibile per il download.");
+  }
+  const blob = await response.blob();
+  const version = versionFor(doc, mode);
+  const expected = id ? version.tracks.find(track => track.id === id)?.bytes : version.bytes;
+  if (!blob.size || (cloud && expected && blob.size !== expected)) throw new Error("Download incompleto.");
+  if (window.indexedDB && window.studyTools) {
+    await window.studyTools.storedFile(path, {bytes: await blob.arrayBuffer(), type: "audio/mpeg"});
+  } else {
+    const cache = await caches.open(offlineCache);
+    await cache.put(path, new Response(blob, {headers: {"Content-Type": "audio/mpeg"}}));
+  }
+  offline[path] = blob.size;
+  store("offline", offline);
+}
+
 function audioActions(doc, mode, id, title) {
   const path = mediaUrl(doc, mode, id);
   const actions = document.createDocumentFragment();
@@ -216,15 +243,12 @@ function audioActions(doc, mode, id, title) {
     actions.append(button(offline[path] ? "Rimuovi offline" : "Salva offline", async () => {
       const cache = await caches.open(offlineCache);
       if (offline[path]) {
+        await window.studyTools?.storedFile(path, null, true);
         await cache.delete(path);
         delete offline[path];
         report("Copia offline rimossa.");
       } else {
-        const response = await fetch(doc.studyAudio?.url || path);
-        if (!response.ok) throw new Error("Audio non disponibile per il download.");
-        const blob = await response.blob();
-        await cache.put(path, new Response(blob, {headers: {"Content-Type": "audio/mpeg"}}));
-        offline[path] = blob.size;
+        await saveAudio(doc, mode, id);
         report("Traccia disponibile offline.");
       }
       store("offline", offline);
@@ -263,6 +287,7 @@ async function remove(doc) {
   if ("caches" in window) {
     const cache = await caches.open(offlineCache);
     for (const path of Object.keys(offline).filter((path) => path.startsWith("/media/" + doc.id + "/"))) {
+      await window.studyTools?.storedFile(path, null, true);
       await cache.delete(path);
       delete offline[path];
     }
@@ -1032,7 +1057,7 @@ async function play(doc, mode, id, seconds = 0) {
   }
   const savedPath = cachedMediaPath(doc, mode, id);
   const offlineCopy = !online && offline[savedPath]
-    ? doc.studyAudio ? await window.studyTools.savedFile(savedPath)
+    ? window.studyTools ? await window.studyTools.savedFile(savedPath)
       : await (await caches.open(offlineCache)).match(savedPath) : null;
   if (!online && !offlineCopy) throw new Error("Questa traccia non è disponibile offline.");
   const cachedAudio = offlineCopy ? new Uint8Array(await offlineCopy.arrayBuffer()) : null;
@@ -1060,12 +1085,17 @@ async function play(doc, mode, id, seconds = 0) {
   try {
     await audio.play();
   } catch (error) {
-    if (!doc.studyAudio || !cachedAudio || playing !== current || !navigator.serviceWorker?.controller
+    if (!cachedAudio || playing !== current || !navigator.serviceWorker?.controller
         || error.name !== "NotSupportedError") throw error;
     audio.src = savedPath + "?offline=1";
     if (seconds > 0) audio.currentTime = seconds;
     audio.playbackRate = Number(get("rate").value);
-    await audio.play();
+    try {
+      await audio.play();
+    } catch (failure) {
+      if (failure.name !== "NotSupportedError") throw failure;
+      throw new Error("Il browser non riproduce la copia locale. Apri Archiviazione offline e scegli Esporta MP3.");
+    }
   }
   if (doc.lesson) store("asl-current", doc.id);
 }
@@ -1273,6 +1303,9 @@ audio.addEventListener("ended", () => {
   } else if (playing?.doc.recording) {
     updatePlayButton();
   } else if (playing?.id) adjacent(1);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) savePosition();
 });
 window.addEventListener("pagehide", () => savePosition());
 window.addEventListener("online", () => refresh());

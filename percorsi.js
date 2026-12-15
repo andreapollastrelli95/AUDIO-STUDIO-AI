@@ -164,7 +164,7 @@
   }
 
   // Alcuni profili WebKit perdono la Cache API durante la navigazione.
-  async function storedFile(path, value) {
+  async function storedFile(path, value, remove = false) {
     if (!window.indexedDB) return;
     return new Promise((resolve, reject) => {
       const request = indexedDB.open("audio-studio-percorsi-v1", 1);
@@ -172,9 +172,9 @@
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
         const db = request.result;
-        const tx = db.transaction("file", value ? "readwrite" : "readonly");
+        const tx = db.transaction("file", value || remove ? "readwrite" : "readonly");
         const files = tx.objectStore("file");
-        const op = value ? files.put(value, path) : files.get(path);
+        const op = remove ? files.delete(path) : value ? files.put(value, path) : files.get(path);
         tx.oncomplete = () => { db.close(); resolve(op.result); };
         tx.onabort = () => { db.close(); reject(tx.error); };
       };
@@ -366,6 +366,126 @@
     container.append(star(doc, "full", 0, doc.title));
   }
 
+  function offlineItems() {
+    const items = new Map();
+    for (const doc of documents) {
+      for (const [mode, version] of Object.entries(doc.versions || {})) {
+        if (!version.revision) continue;
+        const label = doc.title + " · " + (versionLabels[mode] || mode);
+        items.set(mediaUrl(doc, mode, 0), {label, bytes: version.bytes});
+        for (const track of version.tracks || []) {
+          items.set(mediaUrl(doc, mode, track.id), {label: label + " · " + track.title, bytes: cloud ? track.bytes : null});
+        }
+      }
+      if (!doc.study) continue;
+      for (const [name, info] of Object.entries(doc.study.file)) {
+        items.set(asset(doc, name).path, {label: doc.study.titolo + " · " + name, ...info});
+      }
+    }
+    return items;
+  }
+
+  async function removeFiles(paths) {
+    if (!paths.length || !confirm("Rimuovere " + paths.length + " copie offline da questo dispositivo?")) return;
+    const cache = await caches.open(offlineCache);
+    for (const path of paths) {
+      if (!Object.hasOwn(offline, path)) continue;
+      await storedFile(path, null, true);
+      await cache.delete(path);
+      delete offline[path];
+      store("offline", offline);
+    }
+    draw();
+    showStorage();
+  }
+
+  async function verifyDownloads(items, status) {
+    let checked = 0, hashes = 0, failed = 0;
+    for (const [path, size] of Object.entries(offline)) {
+      const row = items.get(path);
+      const response = await savedFile(path);
+      const bytes = await response?.arrayBuffer();
+      if (!bytes || bytes.byteLength !== size || (row?.bytes && bytes.byteLength !== row.bytes)) {
+        failed++;
+      } else if (row?.sha256) {
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        const sha = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+        if (sha !== row.sha256) failed++;
+        else hashes++;
+      }
+      checked++;
+      status.textContent = checked + " copie controllate · " + hashes + " impronte confermate · " + failed + " anomalie";
+    }
+  }
+
+  async function exportAudio(path, title) {
+    const response = await savedFile(path);
+    if (!response) throw new Error("Copia assente. Salva nuovamente il file quando sei online.");
+    const blob = await response.blob();
+    if (blob.size !== offline[path]) throw new Error("La copia audio è incompleta.");
+    const link = node("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = title.replace(/[^a-zA-Z0-9À-ÿ ._-]/g, "_").slice(0, 130) + ".mp3";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
+  function showStorage() {
+    openPanel("Archiviazione offline");
+    const items = offlineItems();
+    const paths = Object.keys(offline);
+    const size = bytes => (bytes / 1000000).toLocaleString("it-IT", {maximumFractionDigits: 2}) + " MB";
+    const total = paths.reduce((sum, path) => sum + Number(offline[path]), 0);
+    const status = node("p");
+    status.setAttribute("role", "status");
+    panel.append(node("p", paths.length + " download · " + size(total)), status);
+    const controls = node("div", "", "study-toolbar");
+    const guides = documents.filter(doc => doc.study);
+    if (guides.length) {
+      const select = node("select");
+      select.setAttribute("aria-label", "Materia da salvare");
+      for (const guide of guides) select.add(new Option(guide.study.titolo, guide.id));
+      const save = button("Salva materia offline", async () => {
+        const guide = guides.find(doc => doc.id === select.value);
+        save.disabled = true;
+        try {
+          const files = ["mappa.mp3", "slide.mp3", "mappa.pdf", "fascicolo.pdf", "presentazione.pptx", "presentazione-parlante.pptx"];
+          for (const mode of ["full", "summary"]) {
+            const path = mediaUrl(guide, mode, 0);
+            if (!offline[path]) await saveAudio(guide, mode, 0);
+          }
+          for (const name of files) {
+            status.textContent = "Salvataggio di " + name;
+            if (!offline[asset(guide, name).path]) await fileAction(guide, name, true);
+          }
+          if (panel.contains(save)) showStorage();
+        } finally {
+          save.disabled = false;
+          draw();
+        }
+      }, true, !online);
+      controls.append(select, save);
+    }
+    if (paths.length) {
+      controls.append(button("Verifica download", () => verifyDownloads(items, status)),
+        button("Rimuovi tutti i download", () => removeFiles(paths)));
+      const older = paths.filter(path => !items.has(path));
+      if (online && documents.length && older.length) {
+        controls.append(button("Rimuovi copie fuori catalogo (" + older.length + ")", () => removeFiles(older)));
+      }
+    }
+    panel.append(controls);
+    for (const path of paths) {
+      const row = node("div", "", "study-saved");
+      const title = items.get(path)?.label || "Fuori catalogo · " + path.split("/").slice(-2).join("/");
+      row.append(node("span", title + " · " + size(offline[path])));
+      if (path.endsWith(".mp3")) row.append(button("Esporta MP3", () => exportAudio(path, title)));
+      row.append(button("Rimuovi", () => removeFiles([path])));
+      panel.append(row);
+    }
+  }
+
+  get("offline-storage").onclick = showStorage;
   get("saved-study").onclick = showSaved;
   get("master-study").onclick = () => {
     const doc = documents.find(d => d.collection === "review" && d.extension === ".docx");
@@ -378,7 +498,7 @@
       button("📊 PowerPoint Master", () => open(doc, "slide"), false, !material(doc, "slide")));
     panel.append(controls);
   };
-  window.studyTools = { actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
+  window.studyTools = { storedFile, actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
     if (!active?.playlist || !playing || playing.doc.id !== active.doc.id || playing.id !== active.track || playing.mode !== active.mode) return false;
     if (stopAtBoundary) audio.pause();
     nextSaved(); return true;
