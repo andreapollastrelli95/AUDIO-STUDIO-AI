@@ -105,12 +105,48 @@
     listen(queue.shift(), true).catch(error => { queue = []; active = null; report(error.message, true); });
   }
 
+  function showExpanded(expanded) {
+    panel.classList.toggle("study-expanded", expanded);
+    const control = panel.querySelector("[data-expand]");
+    if (control) {
+      const full = expanded || document.fullscreenElement === panel;
+      control.textContent = full ? "Esci da schermo intero" : "Schermo intero";
+      control.setAttribute("aria-pressed", String(full));
+    }
+  }
+
+  async function toggleExpanded() {
+    if (document.fullscreenElement === panel) return document.exitFullscreen();
+    if (panel.classList.contains("study-expanded")) return showExpanded(false);
+    if (document.fullscreenEnabled && panel.requestFullscreen) {
+      try {
+        await panel.requestFullscreen();
+        return;
+      } catch {
+        // Alcuni browser mobili espongono il metodo solo per contenuti video.
+      }
+    }
+    showExpanded(true);
+    panel.scrollTop = 0;
+  }
+
+  document.addEventListener("fullscreenchange", () => showExpanded(false));
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && panel.classList.contains("study-expanded")) showExpanded(false);
+  });
+
   function openPanel(title) {
+    showExpanded(false);
     view = null;
     previousPart = "";
     panel.replaceChildren();
     const header = node("div", "", "study-header");
-    header.append(node("h2", title), button("Chiudi", () => { panel.hidden = true; view = null; }));
+    header.append(node("h2", title), button("Chiudi", async () => {
+      if (document.fullscreenElement === panel) await document.exitFullscreen();
+      showExpanded(false);
+      panel.hidden = true;
+      view = null;
+    }));
     panel.append(header);
     panel.hidden = false;
     panel.focus();
@@ -158,23 +194,22 @@
       if (!f.url) throw new Error("Riconnetti la biblioteca per scaricare il materiale.");
       response = await fetch(f.url);
       if (!response.ok) throw new Error("Materiale non disponibile.");
-      const blob = await response.blob();
-      if (blob.size !== guide.study.file[name].bytes) throw new Error("Download incompleto.");
-      response = new Response(blob, {headers: {"Content-Type": response.headers.get("Content-Type") || blob.type}});
     }
+    const bytes = await response.arrayBuffer();
+    const info = guide.study.file[name];
+    if (bytes.byteLength !== info.bytes) throw new Error("Download incompleto.");
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+    if (hash !== info.sha256) throw new Error("Il file scaricato è diverso dall’originale.");
+    const type = response.headers.get("Content-Type") || "application/octet-stream";
     if (save) {
-      const bytes = await response.arrayBuffer();
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      const hash = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-      if (hash !== guide.study.file[name].sha256) throw new Error("Il file scaricato è diverso dall’originale.");
-      const type = response.headers.get("Content-Type");
       if (window.indexedDB) await storedFile(f.path, {bytes, type});
       else await (await caches.open(offlineCache)).put(f.path, new Response(bytes, {headers: {"Content-Type": type}}));
       offline[f.path] = bytes.byteLength;
       store("offline", offline);
     }
     if (!save) {
-      const url = URL.createObjectURL(await response.blob());
+      const url = URL.createObjectURL(new Blob([bytes], {type}));
       const a = node("a"); a.href = url; a.download = guide.title + " - " + name; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 30000);
     }
@@ -209,7 +244,10 @@
     timeline.value = 0;
     view.timeline = timeline;
     toolbar.append(speed, timeline);
-    if (panel.requestFullscreen) toolbar.append(button("Schermo intero", () => document.fullscreenElement ? document.exitFullscreen() : panel.requestFullscreen()));
+    const expand = button("Schermo intero", toggleExpanded);
+    expand.dataset.expand = "";
+    expand.setAttribute("aria-pressed", "false");
+    toolbar.append(expand);
     if (map) {
       let zoom = 100;
       function scale(delta) { zoom = Math.min(180, Math.max(70, zoom + delta)); board.style.fontSize = zoom + "%"; }

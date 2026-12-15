@@ -155,7 +155,13 @@ dialog .checkbox { display: flex; align-items: start; gap: 6px; font-weight: 400
   .player-options a { display: none; }
 }
 #study-view { margin-block: 1.4rem; padding: clamp(14px, 3vw, 32px); background: #fff; border: 1px solid #dcd5c9; border-radius: 16px; }
-#study-view:fullscreen { overflow: auto; }
+#study-view:fullscreen, #study-view.study-expanded {
+  overflow: auto; overscroll-behavior: contain; margin: 0; border: 0; border-radius: 0;
+  padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+           max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+}
+#study-view.study-expanded { position: fixed; inset: 0; z-index: 3; }
+body:has(#study-view.study-expanded) { overflow: hidden; }
 .study-header, .study-toolbar, .study-saved { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .study-header { justify-content: space-between; }
 .study-header h2 { margin: 0; font-size: clamp(1.2rem, 3vw, 2rem); }
