@@ -220,6 +220,7 @@
     if (!m) throw new Error("Il materiale per questa guida è in preparazione.");
     const map = kind === "mappa";
     openPanel((map ? "Mappa mentale · " : "Presentazione · ") + guide.title);
+    window.palaceLink?.(guide, panel);
     const spec = {id: guide.id, kind};
     const toolbar = node("div", "", "study-toolbar");
     const board = node("div", "", map ? "study-map" : "study-deck");
@@ -359,6 +360,7 @@
   }
 
   function actions(doc, container) {
+    window.palaceLink?.(doc, container);
     if (doc.extension !== ".docx") return;
     for (const [kind, label] of [["mappa", "🧠 Mappa mentale"], ["slide", "📊 Presentazione PPTX"]]) {
       container.append(button(label, () => open(doc, kind), false, !material(doc, kind)));
@@ -498,7 +500,7 @@
       button("📊 PowerPoint Master", () => open(doc, "slide"), false, !material(doc, "slide")));
     panel.append(controls);
   };
-  window.studyTools = { storedFile, actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
+  window.studyTools = { resolve, listen, fileAction, resetVisit() { active = null; queue = []; }, storedFile, actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
     if (!active?.playlist || !playing || playing.doc.id !== active.doc.id || playing.id !== active.track || playing.mode !== active.mode) return false;
     if (stopAtBoundary) audio.pause();
     nextSaved(); return true;

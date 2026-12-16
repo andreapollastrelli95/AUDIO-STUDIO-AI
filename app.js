@@ -853,6 +853,7 @@ function makeAslCourse(search) {
       playButton.classList.add("asl-play");
       actions.append(playButton, audioActions(doc, "full", 0, doc.title));
       if (window.studyTools) actions.append(window.studyTools.star(doc, "full", 0, doc.title));
+    window.palaceLink?.(doc, actions);
       card.append(info, actions);
       group.append(card);
     }
@@ -901,6 +902,7 @@ function makeResidualCard(doc) {
   actions.append(playButton, audioActions(doc, "full", 0, doc.title));
   if (window.studyTools) {
     actions.append(window.studyTools.star(doc, "full", 0, doc.title));
+    window.palaceLink?.(doc, actions);
     if (doc.recording.mode === "MAPPA_MENTALE") actions.append(button("🧠 Mappa mentale", () => window.studyTools.open(doc, "mappa")));
   }
   card.append(info, actions);
@@ -1294,7 +1296,7 @@ audio.addEventListener("timeupdate", () => {
 });
 audio.addEventListener("ended", () => {
   savePosition(true);
-  if (window.studyTools?.ended()) return;
+  if (window.palaceEnded?.() || window.studyTools?.ended()) return;
   if (playing?.doc.lesson) {
     aslCompleted.add(playing.doc.id);
     store("asl-completed", [...aslCompleted]);

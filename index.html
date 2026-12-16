@@ -16,6 +16,8 @@
   <script defer src="./cloud.js"></script>
   <script defer src="./app.js"></script>
   <script defer src="./percorsi.js"></script>
+  <link rel="stylesheet" href="./palazzo.css">
+  <script defer src="./palazzo.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -55,6 +57,7 @@
     </section>
     <p id="feedback" aria-live="polite" hidden></p>
     <nav class="studio-tools" aria-label="Strumenti di studio">
+      <button id="palace" class="button" type="button">♜　PALAZZO DELLA MEMORIA</button>
       <button id="master-study" class="button primary" type="button" hidden>⭐ SUPER RIPASSO MASTER</button>
       <button id="saved-study" class="button" type="button">⭐ I miei punti da rivedere</button>
       <button id="offline-storage" class="button" type="button">Archiviazione offline</button>
@@ -81,6 +84,7 @@
       <div id="documents" class="documents"></div>
     </section>
   </main>
+  <section id="mnemos" aria-label="Palazzo della Memoria" hidden></section>
   <section id="player" aria-label="Lettore audio" hidden>
     <div class="shell player-inner">
       <div class="now-playing">
