@@ -288,6 +288,7 @@
         const item = node("div", "", "study-concept");
         item.dataset.concept = String(j);
         item.append(button(concept.titolo, () => listen(c)), starItem(c, concept.titolo));
+        if (map && m.produced) window.palaceLink?.(guide, item, {branch:i,concept:j});
         if (!map && concept.testo) item.append(node("span", concept.testo));
         children.append(item);
       }

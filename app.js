@@ -919,6 +919,7 @@ function makeResidualCard(doc) {
       const jump = button(duration(marker.time) + " · " + marker.title,
         () => play(doc, "full", 0, marker.time), false, !canPlay(doc, "full"));
       row.append(jump);
+      if (doc.recording.mode === 'INTEGRALE' && marker.time>0) window.palaceLink?.(doc,row,{marker:marker.title});
       if (window.studyTools) row.append(window.studyTools.starItem({id: doc.id, mode: "full", track: 0, marker: marker.title}, marker.title));
       markers.append(row);
     }

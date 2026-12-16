@@ -350,8 +350,20 @@
     f.onchange=async()=>{
       const old=state;
       try{
+        if(!f.files[0]||f.files[0].size>6000000)throw Error('Copia assente o troppo grande.');
         const data=JSON.parse(await f.files[0].text());
         if(data.format!=='mnemos-audio-1'||!Array.isArray(data.state.custom)||!data.state.edits||!data.state.marks||!data.state.visits)throw Error('Formato non riconosciuto.');
+        const imported=data.state;
+        for(const palace of imported.custom){
+          if(!Array.isArray(palace.rooms)||!palace.rooms.length||palace.group!=='Personale'||palace.docs?.length!==0||typeof palace.title!=='string')throw Error('Palazzo personale non valido.');
+          for(const r of palace.rooms){
+            if(!Array.isArray(r.cards)||!r.cards.length||typeof r.title!=='string'||r.cards.some(x=>x.spec||[x.text,x.obj,x.name].some(v=>typeof v!=='string')))throw Error('Stanza non valida.');
+          }
+        }
+        for(const edit of Object.values(imported.edits)){
+          if(Object.keys(edit).some(k=>!['place','title','order','color','photo','obj','seat','story'].includes(k)))throw Error('Modifica non valida.');
+          if(edit.photo&&!/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(edit.photo))throw Error('Immagine non valida.');
+        }
         if(!confirm('Sostituire i progressi e i palazzi personali con questa copia?'))return;
         state=data.state;rebuild();save();home();
       }catch(e){state=old;rebuild();warn(e)}
@@ -485,13 +497,18 @@
       note(cloud?'Sul telefono puoi importare testo, Word e PowerPoint, incollare una trascrizione o scegliere una materia. Per PDF e immagini usa l’importazione locale e trasferisci la copia personale.':'PDF, Word, presentazioni e immagini vengono elaborati sul PC. Verifica sempre il testo estratto.'),
       btn('Analizza e organizza',preview,'dark')),result);
   }
-  async function enter(doc){
+  async function enter(doc,spot){
     message='';
     try{await load()}catch(e){message=e.message||'Riapri la biblioteca per accedere ai materiali.'}
     rebuild();
     if(doc){
       const p=city.find(x=>x.docs.includes(doc.id));
       if(p){
+        if(spot){
+          const direct=cards(p).find(x=>spot.marker?x.spec.marker===spot.marker:
+            x.spec.branch===spot.branch&&x.spec.concept===spot.concept);
+          if(direct)return room(direct);
+        }
         const c=cards(p).find(x=>x.spec?.id===doc.id&&doc.lesson);
         const position=bestPosition(doc,'full');
         const at=Number(position?.seconds||position?.time||0);
@@ -502,9 +519,10 @@
     }
     home();
   }
-  window.palaceLink=(doc,target)=>{
+  window.palaceLink=(doc,target,spot)=>{
     if(!doc.versions?.full?.revision||target.querySelector('.pm-link'))return;
-    const b=button('Memorizza nel palazzo',()=>enter(doc));b.classList.add('pm-link');target.append(b);
+    const b=button(spot?'♜':'Memorizza nel palazzo',()=>enter(doc,spot));
+    if(spot){b.title='Memorizza nel palazzo';b.setAttribute('aria-label','Memorizza nel palazzo')}b.classList.add('pm-link');target.append(b);
   };
   get('palace').onclick=()=>enter();
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!root.hidden)leave()});
