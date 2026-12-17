@@ -345,7 +345,7 @@
   }
 
   function showSaved() {
-    openPanel("I miei punti da rivedere");
+    openPanel("Playlist salvata");
     if (!saved.size) { panel.append(node("p", "Usa la stella accanto a una materia, un capitolo, un ramo o una slide.")); return; }
     panel.append(button("Ascolta la playlist", () => {
       queue = [...saved.values()].map(s => s.spec).filter(s => {const t = resolve(s); return t && canPlay(t.doc, t.mode, t.track);});
@@ -489,7 +489,14 @@
   }
 
   get("offline-storage").onclick = showStorage;
-  get("saved-study").onclick = showSaved;
+  const done = get("saved-study");
+  const doneKey = "studio-fatto:" + location.pathname;
+  done.setAttribute("aria-pressed", String(readStored(doneKey, false) === true));
+  done.onclick = () => {
+    const checked = done.getAttribute("aria-pressed") !== "true";
+    done.setAttribute("aria-pressed", String(checked));
+    store(doneKey, checked);
+  };
   get("master-study").onclick = () => {
     const doc = documents.find(d => d.collection === "review" && d.extension === ".docx");
     if (!doc) return;
@@ -501,7 +508,7 @@
       button("📊 PowerPoint Master", () => open(doc, "slide"), false, !material(doc, "slide")));
     panel.append(controls);
   };
-  window.studyTools = { resolve, listen, fileAction, resetVisit() { active = null; queue = []; }, storedFile, actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
+  window.studyTools = { showSaved, resolve, listen, fileAction, resetVisit() { active = null; queue = []; }, storedFile, actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
     if (!active?.playlist || !playing || playing.doc.id !== active.doc.id || playing.id !== active.track || playing.mode !== active.mode) return false;
     if (stopAtBoundary) audio.pause();
     nextSaved(); return true;
