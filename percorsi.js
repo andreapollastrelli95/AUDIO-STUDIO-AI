@@ -8,27 +8,30 @@
   const storage = "punti-da-rivedere-v1";
   const saved = new Map(readStored(storage, []).map((item) => [item.key, item]));
 
-  function starItem(spec, title) {
+  // I vecchi preferiti restano nella playlist. Una spunta registra soltanto il completamento.
+  const checksKey = "studio-elementi-fatti:" + location.pathname;
+  const completed = new Set(readStored(checksKey, []));
+  const checkIcon = get("saved-study").querySelector("svg");
+
+  function doneItem(spec, title) {
     const key = JSON.stringify(spec);
     const control = button("", () => {
-      if (saved.has(key)) saved.delete(key);
-      else saved.set(key, { key, spec, title });
-      store(storage, [...saved.values()]);
-      for (const other of document.querySelectorAll("[data-preferito]")) {
-        if (other.dataset.preferito === key) update(other);
+      if (completed.has(key)) completed.delete(key);
+      else completed.add(key);
+      store(checksKey, [...completed]);
+      for (const other of document.querySelectorAll("[data-study-item]")) {
+        if (other.dataset.studyItem === key) other.setAttribute("aria-pressed", String(completed.has(key)));
       }
     });
-    function update(el) {
-      el.textContent = saved.has(key) ? "★" : "☆";
-      el.setAttribute("aria-label", (saved.has(key) ? "Rimuovi dai preferiti " : "Salva tra i preferiti ") + title);
-      el.setAttribute("aria-pressed", String(saved.has(key)));
-    }
-    control.dataset.preferito = key;
-    update(control);
+    control.classList.add("study-check");
+    control.dataset.studyItem = key;
+    control.setAttribute("aria-label", "Fatto · " + title);
+    control.setAttribute("aria-pressed", String(completed.has(key)));
+    control.append(checkIcon.cloneNode(true));
     return control;
   }
 
-  const star = (doc, mode, track, title) => starItem({ id: doc.id, mode, track }, title);
+  const doneTrack = (doc, mode, track, title) => doneItem({ id: doc.id, mode, track }, title);
 
   function sibling(guide, kind) {
     const related = documents.filter((d) => d.subject === guide.subject && d.collection === guide.collection);
@@ -227,7 +230,7 @@
     const viewport = node("div", "", "study-viewport");
     viewport.append(board);
     view = { ...m, guide, kind, board, center: false, follow: true, selected: 0, viewport };
-    toolbar.append(button("Ascolta tutto", () => listen(spec), true), starItem(spec, guide.title + " · " + kind));
+    toolbar.append(button("Ascolta tutto", () => listen(spec), true), doneItem(spec, guide.title + " · " + kind));
     const savedTime = bestPosition(m.doc, "full")?.time;
     if (savedTime > 0) toolbar.append(button("Riprendi da " + duration(savedTime), () => play(m.doc, "full", 0, savedTime)));
     toolbar.append(button("Pausa / riprendi", () => {
@@ -277,7 +280,7 @@
       const card = node("article", "", "study-branch");
       card.dataset.row = String(i);
       card.append(node("h3", row.titolo), button(map ? "Ascolta ramo" : "Ascolta slide", () => listen(branch)),
-        starItem(branch, row.titolo));
+        doneItem(branch, row.titolo));
       const children = map ? node("details", "", "study-children") : node("div");
       if (map && row.concetti.length) {
         children.open = true;
@@ -287,7 +290,7 @@
         const c = { ...branch, concept: j };
         const item = node("div", "", "study-concept");
         item.dataset.concept = String(j);
-        item.append(button(concept.titolo, () => listen(c)), starItem(c, concept.titolo));
+        item.append(button(concept.titolo, () => listen(c)), doneItem(c, concept.titolo));
         if (map && m.produced) window.palaceLink?.(guide, item, {branch:i,concept:j});
         if (!map && concept.testo) item.append(node("span", concept.testo));
         children.append(item);
@@ -295,7 +298,7 @@
       if (row.concetti.length) card.append(children);
       if (row.chiave) {
         const key = node("aside", "Punto chiave · " + row.chiave);
-        key.append(starItem({...branch, punto: true}, row.chiave));
+        key.append(doneItem({...branch, punto: true}, row.chiave));
         card.append(key);
       }
       board.append(card);
@@ -346,7 +349,7 @@
 
   function showSaved() {
     openPanel("Playlist salvata");
-    if (!saved.size) { panel.append(node("p", "Usa la stella accanto a una materia, un capitolo, un ramo o una slide.")); return; }
+    if (!saved.size) { panel.append(node("p", "Nessun preferito salvato in precedenza.")); return; }
     panel.append(button("Ascolta la playlist", () => {
       queue = [...saved.values()].map(s => s.spec).filter(s => {const t = resolve(s); return t && canPlay(t.doc, t.mode, t.track);});
       if (!queue.length) throw new Error("Nessuna traccia salvata è disponibile.");
@@ -366,7 +369,7 @@
     for (const [kind, label] of [["mappa", "🧠 Mappa mentale"], ["slide", "📊 Presentazione PPTX"]]) {
       container.append(button(label, () => open(doc, kind), false, !material(doc, kind)));
     }
-    container.append(star(doc, "full", 0, doc.title));
+    container.append(doneTrack(doc, "full", 0, doc.title));
   }
 
   function offlineItems() {
@@ -508,7 +511,7 @@
       button("📊 PowerPoint Master", () => open(doc, "slide"), false, !material(doc, "slide")));
     panel.append(controls);
   };
-  window.studyTools = { showSaved, resolve, listen, fileAction, resetVisit() { active = null; queue = []; }, storedFile, actions, star, starItem, open, savedFile, ended(stopAtBoundary = false) {
+  window.studyTools = { showSaved, resolve, listen, fileAction, resetVisit() { active = null; queue = []; }, storedFile, actions, doneTrack, doneItem, open, savedFile, ended(stopAtBoundary = false) {
     if (!active?.playlist || !playing || playing.doc.id !== active.doc.id || playing.id !== active.track || playing.mode !== active.mode) return false;
     if (stopAtBoundary) audio.pause();
     nextSaved(); return true;

@@ -102,9 +102,9 @@
       grid(tile('▥','I miei palazzi',city.length+' percorsi',()=>library()),tile('＋','Crea palazzo','Testo, file o biblioteca',create),
       tile('⌖','Esplora','Piani, stanze e luoghi',()=>library(true)),tile('▷','Visita guidata','Ascolta e immagina',()=>last?room(last,true):create()),
       tile('◇','Allena la memoria','Richiamo senza suggerimenti',()=>training(all())),tile('◷','Ripasso intelligente',count+' da rivedere oggi',()=>review(all())),
-      tile('⚑','Modalità concorso','Scegli una prova',competition),tile('✧','Super Palazzo Master','Connessioni tra materie',master),
+      tile('⚑','Modalità concorso','Scegli una prova',competition),tile('▤','Super Palazzo Master','Connessioni tra materie',master),
       tile('◔','Progressi','Risultati e copie personali',progress),tile('✎','Laboratorio mnemonico','Modifica luoghi e associazioni',()=>last?edit(last):create()),
-      tile('♫','Playlist salvata','Ascolta i preferiti',()=>{leave();studyTools.showSaved()})));
+      tile('♫','Playlist salvata','Ascolta i preferiti precedenti',()=>{leave();studyTools.showSaved()})));
   }
   function library(explore=false,list=city){
     const search=field('Cerca materia, oggetto o concetto'),results=grid();

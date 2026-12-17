@@ -337,7 +337,7 @@ function versionDetails(doc, mode) {
     const controls = node("div", "", "track-buttons");
     controls.append(button("Ascolta", () => play(doc, mode, track.id), false, !canPlay(doc, mode, track.id)));
     controls.append(audioActions(doc, mode, track.id, track.title));
-    if (window.studyTools) controls.append(window.studyTools.star(doc, mode, track.id, track.title));
+    if (window.studyTools) controls.append(window.studyTools.doneTrack(doc, mode, track.id, track.title));
     if (online && !cloud && !pending) controls.append(button("Rinomina", () => showEditor(doc, mode, track)));
     const copy = offline[mediaUrl(doc, mode, track.id)] ? " · Offline" : "";
     item.append(node("span", track.title + " · " + duration(track.duration) + copy, "track-label"), controls);
@@ -852,7 +852,7 @@ function makeAslCourse(search) {
       }, true, !canPlay(doc, "full"));
       playButton.classList.add("asl-play");
       actions.append(playButton, audioActions(doc, "full", 0, doc.title));
-      if (window.studyTools) actions.append(window.studyTools.star(doc, "full", 0, doc.title));
+      if (window.studyTools) actions.append(window.studyTools.doneTrack(doc, "full", 0, doc.title));
     window.palaceLink?.(doc, actions);
       card.append(info, actions);
       group.append(card);
@@ -901,7 +901,7 @@ function makeResidualCard(doc) {
   playButton.classList.add("residual-play");
   actions.append(playButton, audioActions(doc, "full", 0, doc.title));
   if (window.studyTools) {
-    actions.append(window.studyTools.star(doc, "full", 0, doc.title));
+    actions.append(window.studyTools.doneTrack(doc, "full", 0, doc.title));
     window.palaceLink?.(doc, actions);
     if (doc.recording.mode === "MAPPA_MENTALE") actions.append(button("🧠 Mappa mentale", () => window.studyTools.open(doc, "mappa")));
   }
@@ -920,7 +920,7 @@ function makeResidualCard(doc) {
         () => play(doc, "full", 0, marker.time), false, !canPlay(doc, "full"));
       row.append(jump);
       if (doc.recording.mode === 'INTEGRALE' && marker.time>0) window.palaceLink?.(doc,row,{marker:marker.title});
-      if (window.studyTools) row.append(window.studyTools.starItem({id: doc.id, mode: "full", track: 0, marker: marker.title}, marker.title));
+      if (window.studyTools) row.append(window.studyTools.doneItem({id: doc.id, mode: "full", track: 0, marker: marker.title}, marker.title));
       markers.append(row);
     }
     index.append(node("summary", doc.recording.mode === "INTEGRALE" ? "Vai a un capitolo" : "Vai a una mappa"), markers);

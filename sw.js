@@ -2,7 +2,7 @@ const CLOUD_SITE = true;
 if (CLOUD_SITE) importScripts("./cloud-worker.js");
 const BASE = new URL(self.registration.scope);
 const PREFIX = "audio-studio-shell:" + BASE.pathname + ":";
-const SHELL = PREFIX + "v27";
+const SHELL = PREFIX + "v28";
 const files = ["./", "style.css", "app.js", "percorsi.js", "palazzo.js", "palazzo.css", "tavole.js", "tavole.css", "atrio.webp", "manifest.webmanifest", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"];
 if (CLOUD_SITE) files.push("stanze.bin", "palazzo.bin", "cloud.js", "cloud-worker.js", "cloud-config.js");
 const ASSETS = files.map((name) => new URL(name, BASE).href);
