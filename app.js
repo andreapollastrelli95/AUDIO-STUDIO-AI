@@ -1034,7 +1034,7 @@ function seekTo(seconds) {
 }
 
 function savePosition(send = false) {
-  if (!playing || !Number.isFinite(audio.duration)) return;
+  if (!playing || playing.doc.ripassoBreve || !Number.isFinite(audio.duration)) return;
   const saved = { track: playing.id, time: playbackPosition(), saved: Date.now() / 1000 };
   store("position-" + playing.doc.id + "-" + playing.mode, saved);
   if (send && online && !cloud && !playing.doc.studyAudio) api("/api/documents/" + playing.doc.id + "/edit", { mode: playing.mode, position: saved }).catch(() => {});
@@ -1067,7 +1067,8 @@ async function play(doc, mode, id, seconds = 0) {
   if (cachedAudio) blobUrl = URL.createObjectURL(new Blob([cachedAudio], {type: "audio/mpeg"}));
   const remote = blobUrl ? null : doc.studyAudio || cloud?.playback(version, track);
   const title = doc.studyAudio ? doc.title : doc.lesson ? "Lezione " + aslNumber(doc) : track?.title || (doc.recording ? doc.title : versionLabels[mode]);
-  playing = { doc, mode, id, clip: remote?.clip };
+  if (doc.ripassoBreve && !doc.ripassoBreve.valid()) return;
+  playing = { doc, mode, id, clip: doc.ripassoBreve?.clip || remote?.clip };
   get("player").hidden = false;
   get("track-title").textContent = title;
   get("document-title").textContent = doc.recording ? doc.subject : doc.title;
@@ -1077,7 +1078,7 @@ async function play(doc, mode, id, seconds = 0) {
   audio.src = blobUrl || remote?.url || path;
   const start = playing.clip?.start || 0;
   if (start > 0 || seconds > 0) audio.currentTime = start + Math.min(seconds, playing.clip?.duration ?? seconds);
-  audio.playbackRate = Number(get("rate").value);
+  audio.playbackRate = doc.ripassoBreve?.rate || Number(get("rate").value);
   if ("mediaSession" in navigator && "MediaMetadata" in window) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title, album: doc.recording ? doc.subject : doc.title, artist: "Audio Studio AI",
@@ -1091,8 +1092,8 @@ async function play(doc, mode, id, seconds = 0) {
     if (!cachedAudio || playing !== current || !navigator.serviceWorker?.controller
         || error.name !== "NotSupportedError") throw error;
     audio.src = savedPath + "?offline=1";
-    if (seconds > 0) audio.currentTime = seconds;
-    audio.playbackRate = Number(get("rate").value);
+    if (seconds > 0 || doc.ripassoBreve) audio.currentTime = (doc.ripassoBreve?.clip.start || 0) + seconds;
+    audio.playbackRate = doc.ripassoBreve?.rate || Number(get("rate").value);
     try {
       await audio.play();
     } catch (failure) {

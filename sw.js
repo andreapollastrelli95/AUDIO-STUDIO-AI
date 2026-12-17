@@ -2,9 +2,9 @@ const CLOUD_SITE = true;
 if (CLOUD_SITE) importScripts("./cloud-worker.js");
 const BASE = new URL(self.registration.scope);
 const PREFIX = "audio-studio-shell:" + BASE.pathname + ":";
-const SHELL = PREFIX + "v25";
-const files = ["./", "style.css", "app.js", "percorsi.js", "palazzo.js", "palazzo.css", "atrio.webp", "manifest.webmanifest", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"];
-if (CLOUD_SITE) files.push("palazzo.bin", "cloud.js", "cloud-worker.js", "cloud-config.js");
+const SHELL = PREFIX + "v26";
+const files = ["./", "style.css", "app.js", "percorsi.js", "palazzo.js", "palazzo.css", "tavole.js", "tavole.css", "atrio.webp", "manifest.webmanifest", "icon.svg", "icon-180.png", "icon-192.png", "icon-512.png"];
+if (CLOUD_SITE) files.push("stanze.bin", "palazzo.bin", "cloud.js", "cloud-worker.js", "cloud-config.js");
 const ASSETS = files.map((name) => new URL(name, BASE).href);
 
 function shellDatabase() {
@@ -131,7 +131,17 @@ self.addEventListener("fetch", (event) => {
     const home = event.request.mode === "navigate" &&
       (url.pathname === BASE.pathname || url.pathname === BASE.pathname + "index.html");
     const asset = home ? BASE.href : path;
-    if (ASSETS.includes(asset)) {
+    if (CLOUD_SITE && /^tavola-[1-5]\.bin$/.test(url.pathname.slice(BASE.pathname.length)) && url.pathname.startsWith(BASE.pathname)) {
+      // Una copia cifrata per tavola visitata. Le anteprime restano disponibili nella shell.
+      event.respondWith((async () => {
+        const cache = await caches.open(SHELL);
+        const saved = await cache.match(asset);
+        if (saved) return saved;
+        const response = await fetch(event.request, {cache:"reload"});
+        if (response.ok) await cache.put(asset, response.clone()).catch(()=>{});
+        return response;
+      })());
+    } else if (ASSETS.includes(asset)) {
       event.respondWith(shellResponse(asset, event.request));
     }
   }

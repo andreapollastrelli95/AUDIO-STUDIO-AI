@@ -83,7 +83,7 @@
     root.classList.remove('pm-audio');
     if(root.hidden)previousY=scrollY;
     root.hidden=false;document.body.classList.add('in-palazzo');
-    const nav=el('nav','pm-top',btn('‹ Audio Studio',leave),btn('♜  Atrio',home),btn('I miei palazzi',()=>library()));
+    const nav=el('nav','pm-top',btn('‹ Palazzo',()=>window.tavole.open()),btn('Funzioni secondarie',home),btn('Audio Studio',leave));
     root.replaceChildren(nav,el('div','pm-page',tag(label),el('h1','',heading),...body));
     const h=root.querySelector('h1');h.tabIndex=-1;h.focus({preventScroll:true});scrollTo(0,0);
   }
@@ -97,7 +97,7 @@
     const hero=el('div','pm-hero',el('div','',tag('Città della conoscenza'),
       el('h2','',last?.room.title||'La tua prima stanza'),note(last?.room.palace.title||'Comincia da un testo'),
       btn(state.last&&last?'Riprendi la visita  →':'Entra nella sala  →',()=>last?room(last):create(),'gold')));
-    page('MNEMOS   /   AUDIO STUDIO AI','Palazzo della Memoria',hero,
+    page('Palazzo della memoria','Funzioni secondarie',hero,
       ...(message?[note(message)]:[]),
       grid(tile('▥','I miei palazzi',city.length+' percorsi',()=>library()),tile('＋','Crea palazzo','Testo, file o biblioteca',create),
       tile('⌖','Esplora','Piani, stanze e luoghi',()=>library(true)),tile('▷','Visita guidata','Ascolta e immagina',()=>last?room(last,true):create()),
@@ -497,34 +497,24 @@
       note(cloud?'Sul telefono puoi importare testo, Word e PowerPoint, incollare una trascrizione o scegliere una materia. Per PDF e immagini usa l’importazione locale e trasferisci la copia personale.':'PDF, Word, presentazioni e immagini vengono elaborati sul PC. Verifica sempre il testo estratto.'),
       btn('Analizza e organizza',preview,'dark')),result);
   }
-  async function enter(doc,spot){
+  async function secondary(){
     message='';
     try{await load()}catch(e){message=e.message||'Riapri la biblioteca per accedere ai materiali.'}
     rebuild();
-    if(doc){
-      const p=city.find(x=>x.docs.includes(doc.id));
-      if(p){
-        if(spot){
-          const direct=cards(p).find(x=>spot.marker?x.spec.marker===spot.marker:
-            x.spec.branch===spot.branch&&x.spec.concept===spot.concept);
-          if(direct)return room(direct);
-        }
-        const c=cards(p).find(x=>x.spec?.id===doc.id&&doc.lesson);
-        const position=bestPosition(doc,'full');
-        const at=Number(position?.seconds||position?.time||0);
-        const marker=doc.recording?.markers?.filter(m=>m.time<=at).at(-1);
-        const fromMarker=marker&&cards(p).find(x=>x.spec?.marker===marker.title);
-        return (c||fromMarker)?room(c||fromMarker):floor(p);
-      }
-    }
     home();
   }
   window.palaceLink=(doc,target,spot)=>{
     if(!doc.versions?.full?.revision||target.querySelector('.pm-link'))return;
-    const b=button(spot?'♜':'Memorizza nel palazzo',()=>enter(doc,spot));
+    const b=button(spot?'♜':'Memorizza nel palazzo',()=>window.tavole.open(doc,spot));
     if(spot){b.title='Memorizza nel palazzo';b.setAttribute('aria-label','Memorizza nel palazzo')}b.classList.add('pm-link');target.append(b);
   };
-  get('palace').onclick=()=>enter();
-  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!root.hidden)leave()});
+  window.tavole.connect({
+    secondary,
+    close:()=>{stop();current=null;root.classList.remove('pm-audio')},
+    start:y=>{previousY=y},
+    leave
+  });
+  get('palace').onclick=()=>window.tavole.open();
+  document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!root.hidden&&!window.tavole.back())leave()});
   draw();
 })();
