@@ -10,12 +10,33 @@
   let loading = null;
   let retryAfter = 0;
   let invalidKey = false;
-  const offered = new URLSearchParams(location.hash.slice(1)).get("biblioteca");
-  if (validKey(offered)) {
-    if (offered !== key) invalidKey = false;
-    key = offered;
-    localStorage.setItem(storageKey, offered);
+  // I vecchi collegamenti non devono sovrascrivere una sessione appena aperta.
+  if (new URLSearchParams(location.hash.slice(1)).has("biblioteca")) {
     history.replaceState(null, "", location.pathname + location.search);
+  }
+  async function unlock(password) {
+    const exchange = async (proof) => {
+      const response = await fetch(window.AudioStudioCloudEndpoint + "/unlock", {
+        method: "POST", cache: "no-store", referrerPolicy: "no-referrer", redirect: "error",
+        headers: proof ? {"X-Studio-Key": proof} : {},
+      });
+      if (response.status === 401) throw new Error("Password non corretta. Riprova.");
+      if (response.status === 429) throw new Error("Troppi tentativi. Riprova tra un minuto.");
+      if (!response.ok) throw new Error("Biblioteca temporaneamente non disponibile.");
+      return response.json();
+    };
+    const {salt} = await exchange();
+    if (!/^[a-f0-9]{32}$/.test(salt)) throw new Error("Impossibile verificare la biblioteca.");
+    const encoder = new TextEncoder();
+    const material = await crypto.subtle.importKey("raw", encoder.encode(password.normalize("NFC")),
+      "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({
+      name: "PBKDF2", salt: encoder.encode(salt), iterations: 1000000, hash: "SHA-256",
+    }, material, 256);
+    const proof = Array.from(new Uint8Array(bits), b => b.toString(16).padStart(2, "0")).join("");
+    const {token} = await exchange(proof);
+    if (!validKey(token)) throw new Error("Risposta della biblioteca non valida.");
+    return token;
   }
   const access = () => document.getElementById("cloud-access");
   const feedback = () => document.getElementById("cloud-feedback");
@@ -47,7 +68,9 @@
         invalidKey = true;
         snapshot = null;
         access().hidden = false;
-        feedback().textContent = "Il codice non è valido. Apri il tuo link privato.";
+        localStorage.removeItem(storageKey);
+        key = null;
+        feedback().textContent = "Accesso scaduto. Inserisci la password della biblioteca.";
         return [];
       }
       if (!response.ok) throw new Error(result.error || "La biblioteca è temporaneamente indisponibile.");
@@ -116,7 +139,7 @@
       if (path === "/api/documents") return catalog();
       if (path === "/api/health") return Promise.resolve({ ready: true, voices: {}, gemini: false });
       if (["/api/google-settings", "/api/assistant", "/api/voices", "/api/gemini-speech", "/api/jobs"].includes(path)) {
-        if (!key || invalidKey) throw new Error("Apri la biblioteca con il tuo codice personale.");
+        if (!key || invalidKey) throw new Error("Apri la biblioteca con la tua password.");
         const response = await fetch(window.AudioStudioCloudEndpoint + path.slice(4), {
           method: "POST",
           headers: { "X-Studio-Key": key, "Content-Type": "application/json" },
@@ -133,20 +156,28 @@
     bind(refresh) {
       access().hidden = Boolean(key);
       const form = document.getElementById("cloud-form");
-      form.addEventListener("submit", (event) => {
+      const submit = form.querySelector("button");
+      form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const value = new FormData(form).get("code").trim();
-        if (!validKey(value)) {
-          feedback().textContent = "Inserisci il codice del tuo link privato.";
-          return;
+        if (submit.disabled) return;
+        submit.disabled = true;
+        feedback().textContent = "Verifica in corso…";
+        try {
+          const token = await unlock(new FormData(form).get("code"));
+          localStorage.setItem(storageKey, token);
+          key = token;
+          snapshot = null;
+          retryAfter = 0;
+          invalidKey = false;
+          form.reset();
+          feedback().textContent = "Apro la biblioteca…";
+          refresh();
+        } catch (error) {
+          feedback().textContent = error instanceof TypeError
+            ? "Controlla la connessione e riprova." : error.message;
+        } finally {
+          submit.disabled = false;
         }
-        key = value;
-        snapshot = null;
-        retryAfter = 0;
-        invalidKey = false;
-        localStorage.setItem(storageKey, value);
-        form.reset();
-        refresh();
       });
     },
   };

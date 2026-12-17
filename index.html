@@ -47,10 +47,10 @@
     <section id="cloud-access" class="hero" aria-labelledby="cloud-title" hidden>
       <div>
         <h1 id="cloud-title">Biblioteca privata</h1>
-        <p>Apri il link personale per accedere ai tuoi MP3 su iPhone.</p>
-        <form id="cloud-form" class="hero-actions">
-          <label class="sr-only" for="cloud-code">Codice personale</label>
-          <input id="cloud-code" name="code" type="password" placeholder="Codice personale" autocomplete="off" required>
+        <p>Inserisci la password per accedere ai tuoi materiali.</p>
+        <form id="cloud-form" class="hero-actions" method="post">
+          <label class="sr-only" for="cloud-code">Password della biblioteca</label>
+          <input id="cloud-code" name="code" type="password" placeholder="Password della biblioteca" autocomplete="current-password" autocapitalize="none" spellcheck="false" required>
           <button class="button primary">Apri biblioteca</button>
         </form>
         <p id="cloud-feedback" aria-live="polite"></p>
